@@ -218,7 +218,7 @@ priv fn answer(mut s: Server, line: str) -> str needs { std.sys.Env, std.sys.Fs,
             sanguine.store.set(mut s.db, "agent", "${s.agent}@${sanguine.store.now()}") catch { _ => () }
             sanguine.store.bump(mut s.db) catch { _ => () }
             let version = text_of(params, "protocolVersion")
-            if !(version == "2024-11-05" || version == "2025-03-26" || version == "2025-11-25") { version = "2025-06-18" }
+            if !(version == "2024-11-05" || version == "2025-03-26" || version == "2025-06-18") { version = "2025-11-25" }
             "{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sanguine\",\"title\":\"Sanguine\",\"version\":\"${sanguine.VERSION}\"},\"instructions\":${std.json.encode(GUIDE)}}"
         }
         "ping" => "{}"

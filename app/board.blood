@@ -123,8 +123,8 @@ priv fn spot(e: view sanguine.editor.Editor, shape: sanguine.state.Shape, x: f32
 priv fn key_act(k: ui.KeyIn, m: ui.Mods, single: bool) -> Option<sanguine.state.Act> {
     let hold = m.shift
     match k {
-        .Left => .Some(.Go(if m.cmd { .WordLeft } else { .Left }, hold))
-        .Right => .Some(.Go(if m.cmd { .WordRight } else { .Right }, hold))
+        .Left => if m.opt { .None } else { .Some(.Go(if m.cmd { .WordLeft } else { .Left }, hold)) }
+        .Right => if m.opt { .None } else { .Some(.Go(if m.cmd { .WordRight } else { .Right }, hold)) }
         .Up => if m.opt { .Some(.Shift(true)) } else { .Some(.Go(.Up, hold)) }
         .Down => if m.opt { .Some(.Shift(false)) } else { .Some(.Go(.Down, hold)) }
         .Home => .Some(.Go(if m.cmd { .Top } else { .Home }, hold))

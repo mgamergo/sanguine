@@ -170,10 +170,12 @@ priv fn asked(mut db: sanguine.sql.Database, page: str) -> bool needs { std.sys.
 
 /// Asks for a new key and waits until its person approves it on the site.
 pub fn login(mut db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } fails { sanguine.sql.Error, std.sys.IoError, Trouble } {
+    let before = sanguine.store.get(mut db, "login", "")?
     let v = std.json.Value.parse(call("POST", "$SITE/api/login", "", "")?) catch { _ => fail Trouble { code: "json", why: "CSES sent something unexpected." } }
     let key = text_of(v, "X-Auth-Token")
     let page = text_of(v, "authentication_url")
     if key == "" || !std.text.starts_with(page, "https://") { fail Trouble { code: "json", why: "CSES sent something unexpected." } }
+    if before == "waiting" && sanguine.store.get(mut db, "login", "")? != "waiting" { return }
     sanguine.store.set(mut db, "login_url", page)?
     sanguine.store.set(mut db, "login", "waiting")?
     sanguine.store.bump(mut db)?
@@ -184,12 +186,16 @@ pub fn login(mut db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, std
         // An error only means that nobody has approved it yet.
         let text = try { call("GET", "$SITE/api/login", key, "")? } catch { _ => "" }
         if text == "" { continue }
-        if !asked(mut db, page)? { return }
         let who = std.json.Value.parse(text) catch { _ => std.json.Value.Null }
         let name = text_of(who, "username")
+        // Nobody can cancel between the look and the key.
+        let _ = db.run("BEGIN IMMEDIATE")?
+        errdefer { let _ = try db.run("ROLLBACK") }
+        if !asked(mut db, page)? { let _ = db.run("COMMIT")?; return }
         std.sys.Fs.write(token_file(), std.bytes.of_str(key))?
         sanguine.store.set(mut db, "account", if name == "" { "your account" } else { name })?
         sanguine.store.set(mut db, "login", "in")?
+        let _ = db.run("COMMIT")?
         sanguine.store.bump(mut db)?
         return
     }

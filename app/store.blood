@@ -275,9 +275,21 @@ pub fn save_run(mut db: sanguine.sql.Database, r: Run) needs { sanguine.native.S
     let _ = db.run("UPDATE run SET remote_id = ?, state = ?, verdict = ?, message = ?, time_ms = ?, memory_kb = ?, passed = ?, total = ? WHERE id = ?", [n(r.remote_id), t(r.state), t(r.verdict), t(r.message), n(r.time_ms), n(r.memory_kb), n(r.passed), n(r.total), n(r.id)])?
 }
 
-/// Ends the runs that a crash or a restart left open. One that is still going writes over this when it is done.
+pub fn end_run(mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("UPDATE run SET state = 'done', verdict = 'FAIL', message = 'This stopped before it was finished.' WHERE id = ? AND state <> 'done'", [n(id)])?
+}
+/// Ends the runs that a crash or a restart left open, but not those that a process still works on.
 pub fn end_runs(mut db: sanguine.sql.Database) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
-    let _ = db.run("UPDATE run SET state = 'done', verdict = 'FAIL', message = 'This stopped before it was finished.' WHERE state <> 'done' AND submit < 2")?
+    let left = db.run("SELECT id FROM run WHERE state <> 'done' AND submit < 2")?
+    if left.len() == 0 { return }
+    let busy = ""
+    for e in std.sys.Fs.list("/proc") catch { _ => [] } {
+        if (try std.text.parse_i64(e.name)).ok() is .Some(_) { std.text.push(mut busy, (try std.sys.Fs.read_text("/proc/${e.name}/cmdline")).ok() ?? "") }
+    }
+    for i in 0..left.len() {
+        let id = int_at(left, i, 0)
+        if !std.text.contains(busy, "\0judge\0$id\0") && !std.text.contains(busy, "\0submit\0$id\0") { end_run(mut db, id)? }
+    }
 }
 
 pub fn drop_run(mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {

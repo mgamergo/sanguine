@@ -191,13 +191,15 @@ priv fn outside(mut s: sanguine.state.State, mut db: sanguine.sql.Database) need
 }
 
 priv fn code(mut s: sanguine.state.State, mut db: sanguine.sql.Database, id: i64, lang: str) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    // Everything that can fail comes before the first change, so the old text never ends up under the new problem.
     let l = sanguine.lang.of(lang)
+    sanguine.store.opened(mut db, id, l.id)?
     let text = sanguine.store.draft(mut db, id, l.id)? ?? l.starter.clone()
+    let marks = sanguine.store.pointers(mut db, id, l.id)?
     s.lang = l.id.clone()
     s.code = sanguine.editor.Editor.make(text, l.grammar)
     s.kept = s.code.rev
-    s.marks = sanguine.store.pointers(mut db, id, l.id)?
-    sanguine.store.opened(mut db, id, l.id)?
+    s.marks = marks
 }
 
 priv fn shown_run(mut s: sanguine.state.State, mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
@@ -207,21 +209,27 @@ priv fn shown_run(mut s: sanguine.state.State, mut db: sanguine.sql.Database, id
 
 priv fn open(mut s: sanguine.state.State, mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
     let .Some(p) = sanguine.store.problem(mut db, id)? else { return }
-    s.blocks = sanguine.doc.read(p.html)
-    s.problem = .Some(p)
-    s.cases = sanguine.store.cases(mut db, id)?
-    s.show_case(0)
+    let cases = sanguine.store.cases(mut db, id)?
+    let note = sanguine.store.note(mut db, id)?
+    let run = sanguine.store.last_run(mut db, id)?
+    let run_cases = if run is .Some(r) { sanguine.store.run_cases(mut db, r.id)? } else { [] }
+    let submissions = sanguine.store.submissions(mut db, id)?
+    let helps = sanguine.store.helps(mut db, id)?
     let last = sanguine.store.last_lang(mut db, id)?
     let lang = if last != "" { last } else if s.lang != "" { s.lang.clone() } else { "python" }
     code(mut s, mut db, id, lang)?
-    s.note = sanguine.editor.Editor.make(sanguine.store.note(mut db, id)?, "")
+    s.blocks = sanguine.doc.read(p.html)
+    s.problem = .Some(p)
+    s.cases = cases
+    s.show_case(0)
+    s.note = sanguine.editor.Editor.make(note, "")
     s.note_kept = s.note.rev
-    s.run = sanguine.store.last_run(mut db, id)?
-    s.run_cases = if s.run is .Some(r) { sanguine.store.run_cases(mut db, r.id)? } else { [] }
+    s.run = run
+    s.run_cases = run_cases
     s.result = 0
-    s.submissions = sanguine.store.submissions(mut db, id)?
+    s.submissions = submissions
     s.submission = .None
-    s.helps = sanguine.store.helps(mut db, id)?
+    s.helps = helps
     s.open_helps = []
     s.diff = 0
     s.low = 0
@@ -277,7 +285,7 @@ priv fn work(mut s: sanguine.state.State, mut db: sanguine.sql.Database, move to
             let run = sanguine.store.new_run(mut db, id, s.lang, s.code.text(), submit, remote)?
             shown_run(mut s, mut db, run)?
             if !sanguine.native.again([if remote { "submit" } else { "judge" }, "$run"]) {
-                sanguine.store.end_runs(mut db)?
+                sanguine.store.end_run(mut db, run)?
                 shown_run(mut s, mut db, run)?
                 s.sends.push(.Say("The judge could not be started"))
             }
