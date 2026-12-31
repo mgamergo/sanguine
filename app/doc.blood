@@ -1,0 +1,303 @@
+/// CSES statements as blocks of styled runs. The site writes a small, regular subset of HTML with
+/// TeX inside, so a reader for that subset replaces a web view.
+namespace sanguine.doc
+
+@derive(Copy, Eq)
+pub enum Look { Plain, Strong, Slant, Math, Code }
+
+@derive(Eq)
+pub struct Run {
+    pub text: str
+    pub look: Look = .Plain
+    /// 1 stands raised, -1 stands lowered.
+    pub lift: i64 = 0
+}
+
+@derive(Eq)
+pub enum Block {
+    Head { text: str }
+    Para { runs: Vec<Run> }
+    Item { runs: Vec<Run>, mark: str }
+    Pre { text: str }
+    Picture { src: str }
+}
+
+priv const NAMES: [(str, str); 44] = [
+    ("le", "≤"), ("leq", "≤"), ("ge", "≥"), ("geq", "≥"), ("neq", "≠"), ("ne", "≠"), ("cdot", "·"), ("times", "×"),
+    ("dots", "…"), ("ldots", "…"), ("cdots", "⋯"), ("rightarrow", "→"), ("to", "→"), ("leftarrow", "←"), ("sum", "∑"), ("prod", "∏"),
+    ("lfloor", "⌊"), ("rfloor", "⌋"), ("lceil", "⌈"), ("rceil", "⌉"), ("oplus", "⊕"), ("in", "∈"), ("notin", "∉"), ("infty", "∞"),
+    ("alpha", "α"), ("beta", "β"), ("gamma", "γ"), ("sigma", "σ"), ("phi", "φ"), ("pi", "π"), ("equiv", "≡"), ("approx", "≈"),
+    ("pm", "±"), ("sqrt", "√"), ("max", "max"), ("min", "min"), ("log", "log"), ("gcd", "gcd"), ("bmod", "mod"), ("mod", "mod"),
+    ("mid", "|"), ("cup", "∪"), ("cap", "∩"), ("lt", "<"),
+]
+
+/// Signs that stand between two things and get room on both sides.
+priv fn spaced(s: str) -> bool {
+    match s {
+        "≤" | "≥" | "≠" | "·" | "×" | "→" | "←" | "=" | "<" | ">" | "+" | "-" | "−" | "∈" | "∉" | "≡" | "≈" | "±" | "⊕" | "mod" | "∪" | "∩" => true
+        _ => false
+    }
+}
+
+priv fn letter(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) }
+
+priv fn put(mut out: Vec<Run>, text: str, look: Look, lift: i64) {
+    if text == "" { return }
+    let n = out.len()
+    if n > 0 {
+        if out[n - 1].look == look && out[n - 1].lift == lift { std.text.push(mut out[n - 1].text, text); return }
+    }
+    out.push(Run { text: text.clone(), look, lift })
+}
+
+/// The text between the braces that open at `at`, and where it stops. Without braces it is one sign.
+priv fn group(s: str, at: u64) -> (str, u64) {
+    let i = at
+    while i < s.len() && std.text.byte(s, i) == 32 { i += 1 }
+    if i >= s.len() { return ("", i) }
+    if std.text.byte(s, i) == 92 {
+        let j = i + 1
+        while j < s.len() && letter(std.text.byte(s, j)) { j += 1 }
+        return (s[i..j].clone(), j)
+    }
+    if std.text.byte(s, i) != 123 { return (s[i..i + 1].clone(), i + 1) }
+    let depth: u64 = 0
+    let j = i
+    while j < s.len() {
+        let b = std.text.byte(s, j)
+        if b == 123 { depth += 1 }
+        if b == 125 { depth -= 1; if depth == 0 { return (s[i + 1..j].clone(), j + 1) } }
+        j += 1
+    }
+    (s[i + 1..s.len()].clone(), s.len())
+}
+
+priv fn sign(mut out: Vec<Run>, s: str, lift: i64, first: bool) {
+    if spaced(s) && !first && lift == 0 {
+        put(mut out, " $s ", .Plain, lift)
+    } else { put(mut out, if s == "-" { "−" } else { s }, .Plain, lift) }
+}
+
+/// Reads one formula. Only what the problem set uses is understood, and the rest shows as written.
+pub fn tex(s: str, lift: i64, mut out: Vec<Run>) {
+    let i: u64 = 0
+    // Whether nothing stands before a sign, which makes a minus belong to the number after it.
+    let first = true
+    let base = out.len()
+    while i < s.len() {
+        let b = std.text.byte(s, i)
+        if b == 32 || b == 10 || b == 123 || b == 125 || b == 36 { i += 1; continue }
+        if b == 94 || b == 95 {
+            let (inner, end) = group(s, i + 1)
+            tex(inner, if b == 94 { 1 } else { -1 }, mut out)
+            i = end
+            first = false
+            continue
+        }
+        if b == 92 {
+            let j = i + 1
+            while j < s.len() && letter(std.text.byte(s, j)) { j += 1 }
+            if j == i + 1 {
+                // An escaped sign such as \{ or a space such as \, stands for itself or for nothing.
+                if j < s.len() {
+                    let c = s[j..j + 1].clone()
+                    if c == "{" || c == "}" || c == "%" || c == "#" || c == "&" || c == "_" { put(mut out, c, .Plain, lift) } else { put(mut out, " ", .Plain, lift) }
+                }
+                i = j + 1
+                continue
+            }
+            let name = s[i + 1..j].clone()
+            i = j
+            if name == "frac" || name == "dfrac" {
+                let (top, a) = group(s, i)
+                let (low, c) = group(s, a)
+                let wide = top.len() > 1
+                if wide { put(mut out, "(", .Plain, lift) }
+                tex(top, lift, mut out)
+                put(mut out, if wide { ")/" } else { "/" }, .Plain, lift)
+                if low.len() > 1 { put(mut out, "(", .Plain, lift) }
+                tex(low, lift, mut out)
+                if low.len() > 1 { put(mut out, ")", .Plain, lift) }
+                i = c
+            } else if name == "pmod" {
+                let (inner, a) = group(s, i)
+                put(mut out, " (mod ", .Plain, lift)
+                tex(inner, lift, mut out)
+                put(mut out, ")", .Plain, lift)
+                i = a
+            } else if name == "binom" {
+                let (top, a) = group(s, i)
+                let (low, c) = group(s, a)
+                put(mut out, "C(", .Plain, lift)
+                tex(top, lift, mut out)
+                put(mut out, ", ", .Plain, lift)
+                tex(low, lift, mut out)
+                put(mut out, ")", .Plain, lift)
+                i = c
+            } else if name == "mathrel" {
+                let (inner, a) = group(s, i)
+                put(mut out, " ${std.text.replace(inner, "\\", "")} ", .Plain, lift)
+                i = a
+            } else if name == "choose" {
+                put(mut out, " choose ", .Plain, lift)
+            } else if name == "text" || name == "mathrm" || name == "textrm" || name == "texttt" || name == "operatorname" || name == "mathit" || name == "textit" {
+                let (inner, a) = group(s, i)
+                put(mut out, inner, if name == "texttt" { .Code } else if name == "mathit" || name == "textit" { .Math } else { .Plain }, lift)
+                i = a
+            } else if name == "left" || name == "right" || name == "displaystyle" || name == "limits" || name == "quad" {
+                ()
+            } else {
+                let found = ""
+                for (k, sym) in NAMES { if k == name { found = sym.clone() } }
+                sign(mut out, if found == "" { name } else { found }, lift, first && out.len() == base)
+            }
+            first = false
+            continue
+        }
+        if letter(b) { put(mut out, s[i..i + 1].clone(), .Math, lift); first = false; i += 1; continue }
+        // A whole character, which may be longer than one byte.
+        let j = i + 1
+        while j < s.len() && (std.text.byte(s, j) & 192) == 128 { j += 1 }
+        let c = s[i..j].clone()
+        i = j
+        if c == "," { put(mut out, if lift == 0 { ", " } else { "," }, .Plain, lift); first = true; continue }
+        sign(mut out, c, lift, first)
+        first = c == "(" || c == "[" || spaced(c)
+    }
+}
+
+pub fn unescape(s: str) -> str {
+    if !std.text.contains(s, "&") { return s.clone() }
+    let t = std.text.replace(s, "&lt;", "<")
+    t = std.text.replace(t, "&gt;", ">")
+    t = std.text.replace(t, "&quot;", "\"")
+    t = std.text.replace(t, "&#39;", "'")
+    t = std.text.replace(t, "&nbsp;", " ")
+    std.text.replace(t, "&amp;", "&")
+}
+
+/// The value of one attribute in the inside of a tag.
+pub fn attr(tag: str, name: str) -> str {
+    let mark = "$name=\""
+    let .Some(at) = (try std.text.find(tag, mark)).ok() else { return "" }
+    let from = at + mark.len()
+    let .Some(end) = (try std.text.find_from(tag, "\"", from)).ok() else { return "" }
+    tag[from..end].clone()
+}
+
+/// Line ends in the source are only room between words.
+priv fn flat(s: str) -> str {
+    let out = ""
+    let gap = false
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let b = std.text.byte(s, i)
+        let white = b == 32 || b == 10 || b == 9 || b == 13
+        if white {
+            if !gap { std.text.push(mut out, s[from..i]); std.text.push(mut out, " ") }
+            from = i + 1
+        }
+        gap = white
+    }
+    std.text.push(mut out, s[from..s.len()])
+    out
+}
+
+priv fn blank(runs: Vec<Run>) -> bool {
+    for r in runs { if std.text.trim(r.text) != "" { return false } }
+    true
+}
+
+priv fn finish(mut out: Vec<Block>, mut runs: Vec<Run>, mut mark: str) {
+    if !blank(runs) {
+        runs[0].text = std.text.trim_start(runs[0].text)
+        out.push(if mark == "" { .Para { runs: runs.clone() } } else { .Item { runs: runs.clone(), mark: mark.clone() } })
+        mark = ""
+    }
+    runs = []
+}
+
+pub fn read(html: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let runs: Vec<Run> = []
+    let look: Look = .Plain
+    let mark = ""
+    // How far the numbering of the open list has come, where 0 is a list with dots.
+    let counted: u64 = 0
+    let ordered = false
+    let i: u64 = 0
+    while i < html.len() {
+        let open = (try std.text.find_from(html, "<", i)).ok() ?? html.len()
+        if open > i { put(mut runs, unescape(flat(html[i..open])), look, 0) }
+        if open >= html.len() { break }
+        let shut = (try std.text.find_from(html, ">", open)).ok() ?? (html.len() - 1)
+        let tag = html[open + 1..shut].clone()
+        i = shut + 1
+        let name = tag.clone()
+        if (try std.text.find(tag, " ")).ok() is .Some(sp) { name = tag[0..sp].clone() }
+        match name {
+            "h1" | "h2" | "h3" => {
+                finish(mut out, mut runs, mut mark)
+                let end = (try std.text.find_from(html, "</h", i)).ok() ?? html.len()
+                out.push(.Head { text: unescape(html[i..end].clone()) })
+                i = (try std.text.find_from(html, ">", end)).ok() ?? html.len()
+                i = std.num.min<u64>(i + 1, html.len())
+            }
+            "pre" => {
+                finish(mut out, mut runs, mut mark)
+                let end = (try std.text.find_from(html, "</pre>", i)).ok() ?? html.len()
+                out.push(.Pre { text: std.text.trim_end(unescape(html[i..end].clone())) })
+                i = std.num.min<u64>(end + 6, html.len())
+            }
+            "span" => {
+                if std.text.contains(tag, "math") {
+                    let end = (try std.text.find_from(html, "</span>", i)).ok() ?? html.len()
+                    let alone = std.text.contains(tag, "display")
+                    if alone { finish(mut out, mut runs, mut mark) }
+                    tex(unescape(html[i..end].clone()), 0, mut runs)
+                    if alone { finish(mut out, mut runs, mut mark) }
+                    i = std.num.min<u64>(end + 7, html.len())
+                }
+            }
+            "p" | "/p" | "br" | "center" | "/center" | "/li" => finish(mut out, mut runs, mut mark)
+            "ul" => { finish(mut out, mut runs, mut mark); ordered = false }
+            "ol" => { finish(mut out, mut runs, mut mark); ordered = true; counted = 0 }
+            "li" => {
+                finish(mut out, mut runs, mut mark)
+                counted += 1
+                mark = if ordered { "$counted." } else { "•" }
+            }
+            "em" | "i" => look = .Slant
+            "b" | "strong" => look = .Strong
+            "code" => look = .Code
+            "/em" | "/i" | "/b" | "/strong" | "/code" => look = .Plain
+            "img" => { finish(mut out, mut runs, mut mark); out.push(.Picture { src: attr(tag, "src") }) }
+            _ => ()
+        }
+    }
+    finish(mut out, mut runs, mut mark)
+    out
+}
+
+/// The statement as plain text, for an agent to read.
+pub fn plain(blocks: Vec<Block>) -> str {
+    let out = ""
+    for b in blocks {
+        match b {
+            .Head { text } => std.text.push(mut out, "\n## $text\n")
+            .Para { runs } => { for r in runs { std.text.push(mut out, plain_run(r)) }; std.text.push(mut out, "\n") }
+            .Item { runs, mark } => {
+                std.text.push(mut out, if mark == "•" { "- " } else { "$mark " })
+                for r in runs { std.text.push(mut out, plain_run(r)) }
+                std.text.push(mut out, "\n")
+            }
+            .Pre { text } => std.text.push(mut out, "```\n$text\n```\n")
+            .Picture { src } => std.text.push(mut out, "[picture: https://cses.fi$src]\n")
+        }
+    }
+    std.text.trim(out)
+}
+
+priv fn plain_run(r: Run) -> str {
+    if r.lift > 0 { "^(${r.text})" } else if r.lift < 0 { "_(${r.text})" } else if r.look is .Code { "`${r.text}`" } else { r.text.clone() }
+}

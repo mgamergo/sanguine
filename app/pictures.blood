@@ -1,0 +1,30 @@
+/// The nine line drawings in the statements. They are packed as shades of grey and drawn in the ink of the theme.
+namespace sanguine.pictures
+
+pub struct Picture { pub rgba: Vec<u8>, pub w: u64, pub h: u64, pub shown: ui.Size }
+
+priv fn number(s: str) -> u64 { ((try std.text.parse_i64(s)).ok() ?? 0).to_u64() }
+
+/// The file is a line "name width height shown-width" for each picture, an empty line, and then all the shades.
+pub fn find(file: str, src: str, dark: bool) -> Option<Picture> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(file) catch { _ => return .None }
+    let all = std.compress.zstd.decompress(raw, 8_388_608) catch { _ => return .None }
+    let head = std.text.from_utf8_lossy(all.view_of()[0..std.num.min<u64>(all.len(), 600)])
+    let end = std.text.find(head, "\n\n") ?? return .None
+    let at = end + 2
+    for line in std.text.split(head[0..end].clone(), "\n") {
+        let p: Vec<str> = std.text.split(line, " ")
+        if p.len() != 4 { return .None }
+        let w = number(p[1])
+        let h = number(p[2])
+        if std.text.contains(src, p[0]) && at + w * h <= all.len() {
+            let on = if dark { 0xdcu8 } else { 0x20u8 }
+            let rgba: Vec<u8> = Vec.with_capacity(w * h * 4)
+            for i in at..at + w * h { rgba.push(on); rgba.push(on); rgba.push(on); rgba.push(255u8 - all[i]) }
+            let wide = number(p[3]).to_f32()
+            return .Some(Picture { rgba, w, h, shown: ui.Size { w: wide, h: (wide * h.to_f32() / w.to_f32()).round() } })
+        }
+        at += w * h
+    }
+    .None
+}

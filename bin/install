@@ -1,0 +1,23 @@
+#!/bin/sh
+# Installs what bin/build made for this person only: bin/install [PREFIX], where PREFIX is ~/.local if left out.
+set -eu
+cd "$(dirname "$0")/.."
+to="${1:-$HOME/.local}"
+[ -x build/bin/sanguine ] || { echo "Run bin/build first."; exit 1; }
+install -Dm755 build/bin/sanguine "$to/bin/sanguine"
+for f in fonts/* problems.zst pictures.zst; do
+    for one in build/share/sanguine/$f; do install -Dm644 "$one" "$to/share/sanguine/${one#build/share/sanguine/}"; done
+done
+install -Dm644 assets/sanguine.svg "$to/share/icons/hicolor/scalable/apps/sanguine.svg"
+mkdir -p "$to/share/applications"
+cat > "$to/share/applications/sanguine.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Sanguine
+Comment=Solve the CSES problem set
+Exec=$to/bin/sanguine
+Icon=sanguine
+Categories=Development;Education;
+StartupWMClass=sanguine
+DESKTOP
+echo "Installed. Start it from the launcher or with $to/bin/sanguine"

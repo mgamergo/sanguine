@@ -1,0 +1,80 @@
+/// The problem list, which slides in from the left. Only the rows in sight are made.
+namespace sanguine.list
+
+pub const WIDE: f32 = 480.0
+
+pub fn drawer(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State) {
+    let vp = v.vp()
+    let x = v.spring("slide", if s.list { 1.0 } else { 0.0 }, motion.GLIDE)
+    if !s.list && x < 0.02 { return }
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.55 * std.num.min<f32>(x, 1.0))), overlay: true })
+    v.stack("shade", ui.Box { w: sanguine.paint.pt(vp.w), h: sanguine.paint.pt(vp.h), style: shade }) { mut v => v.on_click(.List(false)) }
+    // The slot grows with the panel at its right edge. It starts wide enough to show the search field, which could not take the keyboard otherwise.
+    let clip = v.style(ui.Style { clip_children: true, overlay: true, opacity: std.num.min<f32>(x * 3.0 + 0.05, 1.0) })
+    v.row("slot", ui.Box { w: sanguine.paint.pt(WIDE * (0.4 + 0.6 * x)), h: sanguine.paint.pt(vp.h), justify: .End, style: clip }) { mut v =>
+        let look = v.style(ui.Style { bg: .Some(t.card), overlay: true })
+        v.col("panel", ui.Box { w: sanguine.paint.pt(WIDE), h: sanguine.paint.pt(vp.h), style: look }) { mut v => panel(mut v, t, s, vp.h) }
+    }
+}
+
+priv fn panel(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, h: f32) {
+    let done: u64 = 0
+    let sure: u64 = 0
+    for e in s.entries { if e.status >= 2 { done += 1 }; if e.status == 3 { sure += 1 } }
+    v.row("head", ui.Box { h: sanguine.paint.pt(52.0), align: .Center, gap: 10.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        sanguine.paint.text(mut v, "title", "CSES Problem Set", 17.0, sanguine.paint.BOLD, t.ink)
+        sanguine.paint.gap(mut v)
+        sanguine.paint.text(mut v, "done", "$done / ${s.entries.len()}", 13.0, sanguine.paint.MEDIUM, t.green)
+        sanguine.paint.tap(mut v, t, "close", sanguine.icon.X, "Close", t.dim, false, .List(false))
+    }
+    v.row("bar", ui.Box { pad: ui.Insets.xy(20.0, 0.0) }) { mut v => sanguine.work.progress(mut v, t, "part", if s.entries.len() == 0 { 0.0 } else { done.to_f32() / s.entries.len().to_f32() }, WIDE - 40.0, t.green) }
+    v.row("search", ui.Box { h: sanguine.paint.pt(58.0), align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+        let typed = v.style(ui.Style { bg: .Some(t.field), hover_bg: .Some(t.field), radius: 8.0, color: .Some(if s.query == "" { t.dim } else { t.ink }), caret_ink: .Some(t.blood), pad: ui.Insets.xy(12.0, 0.0), font: ui.Font.sized(14.0, sanguine.paint.SANS) })
+        v.field("query", "Search by name or number", s.query, ui.FieldSpec { h: sanguine.paint.pt(36.0), style: typed }) { move q => .Search(move q) }
+    }
+    v.row("filter", ui.Box { h: sanguine.paint.pt(34.0), pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+        sanguine.paint.segments(mut v, t, "status", ["All", "New", "Tried", "Solved", "Starred"], s.status, 86.0) { i => .Status(i) }
+    }
+    v.spacer("room", .Fill, sanguine.paint.pt(6.0))
+    let tall = h - sanguine.state.LIST_HEAD - 6.0
+    let all = s.listed()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("rows", ui.Box { h: sanguine.paint.pt(tall), style: clip }) { mut v =>
+        if all.len() == 0 { v.row("none", ui.Box { h: sanguine.paint.pt(80.0), align: .Center, justify: .Center }) { mut v => sanguine.paint.text(mut v, "words", "Nothing matches", 13.5, sanguine.paint.SANS, t.dim) } }
+        let y = v.spring("scroll", s.list_y, motion.SNAP)
+        let first = std.num.min<u64>((y / sanguine.state.LIST_ROW).to_u64(), all.len())
+        let last = std.num.min<u64>(first + (tall / sanguine.state.LIST_ROW).to_u64() + 2, all.len())
+        v.list("list", ui.Box { h: .Fill }, ui.ListAt { first, end: last, anchor: first, top: first.to_f32() * sanguine.state.LIST_ROW - y, sticky: .None, count: all.len() }) { mut v =>
+            for k in first..last { if all[k] < 0 { head(mut v, t, s, (-1 - all[k]).to_u64()) } else { row(mut v, t, s, all[k].to_u64()) } }
+        }
+    }
+    v.on_input { move ev => match ev.kind { .Wheel { dy, .. } => .Send(.ListWheel(dy, tall)), _ => .Pass } }
+}
+
+priv fn head(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, section: u64) {
+    let of: u64 = 0
+    let done: u64 = 0
+    for e in s.entries { if e.section == s.sections[section] { of += 1; if e.status >= 2 { done += 1 } } }
+    v.row("s$section", ui.Box { h: sanguine.paint.pt(sanguine.state.LIST_ROW), align: .End, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 8.0 } }) { mut v =>
+        sanguine.paint.text(mut v, "name", s.sections[section], 12.0, sanguine.paint.BOLD, t.dim)
+        sanguine.paint.gap(mut v)
+        sanguine.paint.text(mut v, "done", "$done / $of", 12.0, sanguine.paint.SANS, if done == of { t.green } else { t.dim })
+    }
+}
+
+priv fn row(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, i: u64) {
+    let e: view sanguine.store.Entry = s.entries[i]
+    let here = e.id == s.id()
+    let look = v.style(ui.Style { bg: if here { .Some(t.veil(t.blood, 0.13)) } else { .None }, hover_bg: .Some(if here { t.veil(t.blood, 0.18) } else { t.hover }), radius: 7.0 })
+    v.row("p${e.id}", ui.Box { h: sanguine.paint.pt(sanguine.state.LIST_ROW), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.row("in", ui.Box { h: sanguine.paint.pt(sanguine.state.LIST_ROW - 2.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: look }) { mut v =>
+            v.on_click(.Open(e.id))
+            let (sign, color): (str, ui.Color) = match e.status { 3 => (sanguine.icon.CIRCLE_CHECK, t.green), 2 => (sanguine.icon.CHECK, t.green), 1 => (sanguine.icon.CIRCLE_DOT, t.amber), _ => ("", t.dim) }
+            v.row("mark", ui.Box { w: sanguine.paint.pt(18.0), align: .Center }) { mut v => if sign != "" { sanguine.paint.icon(mut v, "sign", sign, 15.0, color) } }
+            sanguine.paint.text(mut v, "name", e.title, 14.0, if here { sanguine.paint.MEDIUM } else { sanguine.paint.SANS }, t.ink)
+            sanguine.paint.gap(mut v)
+            if e.starred { sanguine.paint.icon(mut v, "star", sanguine.icon.STAR, 13.0, t.amber) }
+            if e.tried_by > 0 { sanguine.paint.text(mut v, "rate", "${e.solved_by * 100 / e.tried_by}%", 12.5, sanguine.paint.SANS, t.dim) }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Makes the bundled problem set: bin/pack LIST.html PAGES [PICTURES], from pages saved from cses.fi.
+# PAGES has one ID.html for each problem. PICTURES has the statement pictures as PNG, named by the first
+# eight characters of their name on cses.fi. A picture shown smaller there has its width in a file NAME.width.
+set -eu
+list="$(realpath "$1")"; pages="$(realpath "$2")"; pictures="${3:+$(realpath "$3")}"
+cd "$(dirname "$0")/.."
+. bin/env
+tmp="$(mktemp -d)"
+blood build sanguine.pack.main -o "$tmp/pack"
+"$tmp/pack" "$list" "$pages" "$tmp/problems.json" "$(date +%F)"
+zstd -qf --ultra -22 "$tmp/problems.json" -o assets/problems.zst
+[ -n "$pictures" ] || exit 0
+: > "$tmp/head"; : > "$tmp/shades"
+for png in "$pictures"/*.png; do
+    name="$(basename "$png" .png)"
+    size="$(identify -format '%w %h' "$png")"
+    echo "$name $size $(cat "$pictures/$name.width" 2>/dev/null || echo "${size% *}")" >> "$tmp/head"
+    convert "$png" -background white -flatten -colorspace Gray -depth 8 gray:- >> "$tmp/shades"
+done
+{ cat "$tmp/head"; echo; cat "$tmp/shades"; } | zstd -q --ultra -22 -f -o assets/pictures.zst

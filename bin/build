@@ -1,0 +1,9 @@
+#!/bin/sh
+# Builds into ./build, laid out the way it is installed.
+set -eu
+cd "$(dirname "$0")/.."
+. bin/env
+mkdir -p build/bin build/share/sanguine/fonts
+blood build sanguine.main -o build/bin/sanguine --opt "${OPT:-s}"
+cp -u assets/fonts/* build/share/sanguine/fonts/
+cp -u assets/problems.zst assets/pictures.zst build/share/sanguine/

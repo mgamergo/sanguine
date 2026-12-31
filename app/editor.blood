@@ -1,0 +1,528 @@
+/// The text behind every box people write in: code, notes and test cases. It knows nothing about
+/// drawing. Columns are byte offsets that always stand between characters.
+namespace sanguine.editor
+
+@derive(Copy, Eq)
+pub struct Pos { pub line: u64 = 0, pub col: u64 = 0 }
+
+priv struct Step { at: Pos, old: str, new: str, before: Pos, run: bool }
+
+/// One line on the screen: a whole line, or a part of one where the text wraps.
+@derive(Copy, Eq)
+pub struct Row { pub line: u64, pub from: u64, pub to: u64 }
+
+pub enum Go { Left, Right, WordLeft, WordRight, Up, Down, Home, End, Top, Bottom, PageUp, PageDown }
+
+pub struct Editor {
+    pub lines: Vec<str> = [""]
+    pub caret: Pos = Pos {}
+    pub anchor: Pos = Pos {}
+    /// Counts every change of the text.
+    pub rev: u64 = 0
+    /// What `syntax` calls the language, or nothing for plain text.
+    pub grammar: str = ""
+    pub tones: Vec<Vec<syntax.Span>> = []
+    /// Cells in a row before it wraps, where 0 never wraps.
+    pub wrap: u64 = 0
+    pub rows: Vec<Row> = [Row { line: 0, from: 0, to: 0 }]
+    pub scroll_x: f32 = 0.0
+    pub scroll_y: f32 = 0.0
+    priv undone: Vec<Step> = []
+    priv done: Vec<Step> = []
+    /// The cell that moving up and down aims for.
+    priv aim: Option<u64> = .None
+}
+
+pub const TAB: u64 = 4
+
+pub fn before(a: Pos, b: Pos) -> bool { a.line < b.line || a.line == b.line && a.col < b.col }
+
+pub fn Editor.make(text: str, grammar: str) -> Editor {
+    let e = Editor { grammar: grammar.clone() }
+    e.set(text)
+    e
+}
+
+pub fn Editor.set(mut e: Editor, text: str) {
+    e.lines = split(text)
+    e.caret = Pos {}
+    e.anchor = Pos {}
+    e.done = []
+    e.undone = []
+    e.scroll_x = 0.0
+    e.scroll_y = 0.0
+    e.changed()
+}
+
+/// Puts in a whole new text that can be undone in one step.
+pub fn Editor.swap(mut e: Editor, text: str) {
+    let last = e.lines.len() - 1
+    let line = e.caret.line
+    e.put(Pos {}, Pos { line: last, col: e.lines[last].len() }, text, false)
+    e.caret = Pos { line: std.num.min<u64>(line, e.lines.len() - 1), col: 0 }
+    e.anchor = e.caret
+}
+
+priv fn split(text: str) -> Vec<str> {
+    let clean = if std.text.contains(text, "\r") { std.text.replace(text, "\r", "") } else { text.clone() }
+    if std.text.contains(clean, "\t") { clean = std.text.replace(clean, "\t", "    ") }
+    let out: Vec<str> = []
+    for l in std.text.split(clean, "\n") { out.push(l.clone()) }
+    out
+}
+
+pub fn Editor.text(e: Editor) -> str { std.text.join(e.lines, "\n") }
+pub fn Editor.empty(e: Editor) -> bool { e.lines.len() == 1 && e.lines[0] == "" }
+
+priv fn Editor.changed(mut e: Editor) {
+    e.rev += 1
+    e.tones = []
+    if e.grammar != "" {
+        let lexer = syntax.start(e.grammar)
+        for l in e.lines {
+            let spans: Vec<syntax.Span> = []
+            syntax.lex_line(mut lexer, l, mut spans)
+            e.tones.push(spans)
+        }
+    }
+    e.lay()
+}
+
+pub fn Editor.set_wrap(mut e: Editor, cells: u64) { if e.wrap != cells { e.wrap = cells; e.lay() } }
+
+/// Breaks lines into rows, at a space where there is one.
+priv fn Editor.lay(mut e: Editor) {
+    let rows: Vec<Row> = []
+    for i in 0..e.lines.len() {
+        let l = e.lines[i].clone()
+        if e.wrap == 0 || l.len() <= e.wrap { rows.push(Row { line: i, from: 0, to: l.len() }); continue }
+        let from: u64 = 0
+        while true {
+            let cells: u64 = 0
+            let at = from
+            let space = from
+            while at < l.len() && cells < e.wrap {
+                at = next_col(l, at)
+                cells += 1
+                if std.text.byte(l, at - 1) == 32 { space = at }
+            }
+            if at < l.len() && space > from { at = space }
+            rows.push(Row { line: i, from, to: at })
+            if at >= l.len() { break }
+            from = at
+        }
+    }
+    e.rows = rows
+}
+
+pub fn next_col(l: str, col: u64) -> u64 {
+    let c = std.num.min<u64>(col + 1, l.len())
+    while c < l.len() && (std.text.byte(l, c) & 192) == 128 { c += 1 }
+    c
+}
+pub fn prev_col(l: str, col: u64) -> u64 {
+    if col == 0 { return 0 }
+    let c = col - 1
+    while c > 0 && (std.text.byte(l, c) & 192) == 128 { c -= 1 }
+    c
+}
+/// How many characters stand between two columns.
+pub fn cells(l: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to { if (std.text.byte(l, i) & 192) != 128 { n += 1 } }
+    n
+}
+
+/// The row a position shows in, and its cell there.
+pub fn Editor.place(e: Editor, p: Pos) -> (u64, u64) {
+    let low: u64 = 0
+    let high = e.rows.len()
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        let r = e.rows[mid]
+        if r.line < p.line || r.line == p.line && r.from <= p.col { low = mid } else { high = mid }
+    }
+    (low, cells(e.lines[p.line], e.rows[low].from, std.num.max<u64>(p.col, e.rows[low].from)))
+}
+
+/// The position nearest to a cell of a row.
+pub fn Editor.at(e: Editor, row: u64, cell: u64) -> Pos {
+    let r = e.rows[std.num.min<u64>(row, e.rows.len() - 1)]
+    let l = e.lines[r.line].clone()
+    let col = r.from
+    for _ in 0..cell { if col >= r.to { break }; col = next_col(l, col) }
+    // The end of a wrapped row is the start of the next one, so stay on this one.
+    if col == r.to && r.to < l.len() { col = prev_col(l, col) }
+    Pos { line: r.line, col }
+}
+
+pub fn Editor.selection(e: Editor) -> (Pos, Pos) { if before(e.anchor, e.caret) { (e.anchor, e.caret) } else { (e.caret, e.anchor) } }
+pub fn Editor.has_selection(e: Editor) -> bool { e.anchor != e.caret }
+
+pub fn Editor.between(e: Editor, a: Pos, b: Pos) -> str {
+    if a.line == b.line { return e.lines[a.line][a.col..b.col].clone() }
+    let out = e.lines[a.line][a.col..e.lines[a.line].len()].clone()
+    for i in a.line + 1..b.line { std.text.push(mut out, "\n"); std.text.push(mut out, e.lines[i]) }
+    std.text.push(mut out, "\n")
+    std.text.push(mut out, e.lines[b.line][0..b.col])
+    out
+}
+pub fn Editor.selected(e: Editor) -> str { let (a, b) = e.selection(); e.between(a, b) }
+
+priv fn end_of(at: Pos, text: str) -> Pos {
+    let n: u64 = 0
+    let last: u64 = 0
+    for i in 0..text.len() { if std.text.byte(text, i) == 10 { n += 1; last = i + 1 } }
+    if n == 0 { Pos { line: at.line, col: at.col + text.len() } } else { Pos { line: at.line + n, col: text.len() - last } }
+}
+
+/// The one way text changes. Nothing is remembered here, so undo can use it too.
+priv fn Editor.splice(mut e: Editor, a: Pos, b: Pos, text: str) {
+    let head = e.lines[a.line][0..a.col].clone()
+    let tail = e.lines[b.line][b.col..e.lines[b.line].len()].clone()
+    let fresh: Vec<str> = split(text)
+    fresh[0] = std.text.concat(head, fresh[0])
+    let last = fresh.len() - 1
+    fresh[last] = std.text.concat(fresh[last], tail)
+    let all: Vec<str> = Vec.with_capacity(e.lines.len() + fresh.len())
+    for i in 0..a.line { all.push(e.lines[i].clone()) }
+    for l in fresh { all.push(l.clone()) }
+    for i in b.line + 1..e.lines.len() { all.push(e.lines[i].clone()) }
+    e.lines = all
+}
+
+/// `run` joins this to the step before it, so typing a word is undone in one go.
+priv fn Editor.put(mut e: Editor, a: Pos, b: Pos, raw: str, run: bool) {
+    let text = std.text.join(split(raw), "\n")
+    let old = e.between(a, b)
+    if old == "" && text == "" { return }
+    let n = e.done.len()
+    let joined = false
+    if run && n > 0 {
+        let last = e.done[n - 1].clone()
+        if last.run && old == "" && end_of(last.at, last.new) == a && !std.text.contains(text, "\n") {
+            std.text.push(mut e.done[n - 1].new, text)
+            joined = true
+        }
+    }
+    if !joined { e.done.push(Step { at: a, old, new: text.clone(), before: e.caret, run }) }
+    if e.done.len() > 2000 { let _ = try e.done.remove(0) }
+    e.undone = []
+    e.splice(a, b, text)
+    e.caret = end_of(a, text)
+    e.anchor = e.caret
+    e.aim = .None
+    e.changed()
+}
+
+pub fn Editor.undo(mut e: Editor) {
+    let .Some(s) = (try e.done.pop()).ok() else { return }
+    e.splice(s.at, end_of(s.at, s.new), s.old)
+    e.caret = s.before
+    e.anchor = s.before
+    e.undone.push(s)
+    e.changed()
+}
+pub fn Editor.redo(mut e: Editor) {
+    let .Some(s) = (try e.undone.pop()).ok() else { return }
+    e.splice(s.at, end_of(s.at, s.old), s.new)
+    e.caret = end_of(s.at, s.new)
+    e.anchor = e.caret
+    e.done.push(s)
+    e.changed()
+}
+
+priv fn closing(open: str) -> str { match open { "(" => ")", "[" => "]", "{" => "}", "\"" => "\"", "'" => "'", _ => "" } }
+priv fn Editor.next_is(e: Editor, s: str) -> bool { let l = e.lines[e.caret.line].clone(); e.caret.col < l.len() && l[e.caret.col..next_col(l, e.caret.col)] == s }
+priv fn wordy(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b >= 128 }
+
+pub fn Editor.type_text(mut e: Editor, text: str) {
+    let (a, b) = e.selection()
+    if e.grammar != "" {
+        let shut = closing(text)
+        if shut != "" && e.has_selection() {
+            e.put(a, b, "$text${e.between(a, b)}$shut", false)
+            return
+        }
+        if (text == ")" || text == "]" || text == "}" || text == "\"" || text == "'") && !e.has_selection() && e.next_is(text) {
+            e.caret.col += 1
+            e.anchor = e.caret
+            return
+        }
+        if shut != "" {
+            let l = e.lines[a.line].clone()
+            let clear = a.col >= l.len() || !wordy(std.text.byte(l, a.col))
+            let quote = text == "\"" || text == "'"
+            if clear && !(quote && a.col > 0 && wordy(std.text.byte(l, a.col - 1))) {
+                e.put(a, b, "$text$shut", false)
+                e.caret = Pos { line: a.line, col: a.col + 1 }
+                e.anchor = e.caret
+                return
+            }
+        }
+        // A brace typed on an empty line goes back to where its block began.
+        if text == "}" {
+            let l = e.lines[a.line].clone()
+            if std.text.trim(l[0..a.col]) == "" && a.col >= TAB && !e.has_selection() { e.put(Pos { line: a.line, col: a.col - TAB }, b, text, false); return }
+        }
+    }
+    e.put(a, b, text, true)
+}
+
+pub fn Editor.paste(mut e: Editor, text: str) { let (a, b) = e.selection(); e.put(a, b, text, false) }
+
+priv fn indent_of(l: str) -> u64 { let n: u64 = 0; while n < l.len() && std.text.byte(l, n) == 32 { n += 1 }; n }
+
+pub fn Editor.enter(mut e: Editor) {
+    let (a, b) = e.selection()
+    let l = e.lines[a.line].clone()
+    let deep = std.num.min<u64>(indent_of(l), a.col)
+    let room = std.text.repeat(" ", deep)
+    let head = std.text.trim_end(l[0..a.col])
+    let opens = e.grammar != "" && (std.text.ends_with(head, "{") || std.text.ends_with(head, "(") || std.text.ends_with(head, "[") || std.text.ends_with(head, ":") && e.grammar == "python")
+    if !opens { e.put(a, b, "\n$room", false); return }
+    let more = std.text.repeat(" ", TAB)
+    if !e.has_selection() && (e.next_is("}") || e.next_is(")") || e.next_is("]")) {
+        e.put(a, b, "\n$room$more\n$room", false)
+        e.caret = Pos { line: a.line + 1, col: deep + TAB }
+        e.anchor = e.caret
+    } else { e.put(a, b, "\n$room$more", false) }
+}
+
+pub fn Editor.erase(mut e: Editor, forward: bool, word: bool) {
+    if e.has_selection() { let (a, b) = e.selection(); e.put(a, b, "", false); return }
+    let p = e.caret
+    let l = e.lines[p.line].clone()
+    if !forward && !word && e.grammar != "" && p.col > 0 {
+        // An empty pair goes together, and indentation goes a step at a time.
+        let one = l[prev_col(l, p.col)..p.col].clone()
+        if closing(one) != "" && e.next_is(closing(one)) { e.put(Pos { line: p.line, col: p.col - 1 }, Pos { line: p.line, col: p.col + 1 }, "", false); return }
+        if indent_of(l) >= p.col { e.put(Pos { line: p.line, col: (p.col - 1) / TAB * TAB }, p, "", false); return }
+    }
+    let to = if forward { if word { e.word_right(p) } else { e.right(p) } } else { if word { e.word_left(p) } else { e.left(p) } }
+    if forward { e.put(p, to, "", false) } else { e.put(to, p, "", false) }
+}
+
+priv fn Editor.left(e: Editor, p: Pos) -> Pos {
+    if p.col > 0 { Pos { line: p.line, col: prev_col(e.lines[p.line], p.col) } } else if p.line > 0 { Pos { line: p.line - 1, col: e.lines[p.line - 1].len() } } else { p }
+}
+priv fn Editor.right(e: Editor, p: Pos) -> Pos {
+    if p.col < e.lines[p.line].len() { Pos { line: p.line, col: next_col(e.lines[p.line], p.col) } } else if p.line + 1 < e.lines.len() { Pos { line: p.line + 1, col: 0 } } else { p }
+}
+priv fn Editor.word_left(e: Editor, p: Pos) -> Pos {
+    if p.col == 0 { return e.left(p) }
+    let l = e.lines[p.line].clone()
+    let c = p.col
+    while c > 0 && std.text.byte(l, c - 1) == 32 { c -= 1 }
+    if c > 0 {
+        let kind = wordy(std.text.byte(l, c - 1))
+        while c > 0 && std.text.byte(l, c - 1) != 32 && wordy(std.text.byte(l, c - 1)) == kind { c -= 1 }
+    }
+    Pos { line: p.line, col: c }
+}
+priv fn Editor.word_right(e: Editor, p: Pos) -> Pos {
+    let l = e.lines[p.line].clone()
+    if p.col >= l.len() { return e.right(p) }
+    let c = p.col
+    let kind = wordy(std.text.byte(l, c))
+    while c < l.len() && std.text.byte(l, c) != 32 && wordy(std.text.byte(l, c)) == kind { c += 1 }
+    while c < l.len() && std.text.byte(l, c) == 32 { c += 1 }
+    Pos { line: p.line, col: c }
+}
+
+pub fn Editor.go(mut e: Editor, how: Go, hold: bool, page: u64) {
+    let p = e.caret
+    if !hold && e.has_selection() && (how is .Left | .Right) {
+        let (a, b) = e.selection()
+        e.caret = if how is .Left { a } else { b }
+        e.anchor = e.caret
+        e.aim = .None
+        return
+    }
+    let steps: u64 = match how { .PageUp | .PageDown => page, _ => 1 }
+    let vertical = how is .Up | .Down | .PageUp | .PageDown
+    if vertical {
+        let (row, cell) = e.place(p)
+        let want = e.aim ?? cell
+        e.aim = .Some(want)
+        let up = how is .Up | .PageUp
+        if up && row == 0 { e.caret = Pos {} }
+        else if !up && row + 1 >= e.rows.len() { e.caret = Pos { line: e.lines.len() - 1, col: e.lines[e.lines.len() - 1].len() } }
+        else { e.caret = e.at(if up { row - std.num.min<u64>(row, steps) } else { std.num.min<u64>(row + steps, e.rows.len() - 1) }, want) }
+    } else {
+        e.aim = .None
+        e.caret = match how {
+            .Left => e.left(p)
+            .Right => e.right(p)
+            .WordLeft => e.word_left(p)
+            .WordRight => e.word_right(p)
+            .Home => { let i = indent_of(e.lines[p.line]); Pos { line: p.line, col: if p.col == i { 0 } else { i } } }
+            .End => Pos { line: p.line, col: e.lines[p.line].len() }
+            .Top => Pos {}
+            _ => Pos { line: e.lines.len() - 1, col: e.lines[e.lines.len() - 1].len() }
+        }
+    }
+    if !hold { e.anchor = e.caret }
+}
+
+pub fn Editor.click(mut e: Editor, p: Pos, clicks: u32, hold: bool) {
+    e.aim = .None
+    e.caret = p
+    if !hold { e.anchor = p }
+    let l = e.lines[p.line].clone()
+    if clicks == 2 && l.len() > 0 {
+        let a = std.num.min<u64>(p.col, l.len() - 1)
+        let b = a
+        let kind = wordy(std.text.byte(l, a))
+        while a > 0 && std.text.byte(l, a - 1) != 32 && wordy(std.text.byte(l, a - 1)) == kind { a -= 1 }
+        while b < l.len() && std.text.byte(l, b) != 32 && wordy(std.text.byte(l, b)) == kind { b += 1 }
+        e.anchor = Pos { line: p.line, col: a }
+        e.caret = Pos { line: p.line, col: b }
+    }
+    if clicks >= 3 {
+        e.anchor = Pos { line: p.line, col: 0 }
+        e.caret = if p.line + 1 < e.lines.len() { Pos { line: p.line + 1, col: 0 } } else { Pos { line: p.line, col: l.len() } }
+    }
+}
+
+pub fn Editor.all(mut e: Editor) { e.anchor = Pos {}; e.caret = Pos { line: e.lines.len() - 1, col: e.lines[e.lines.len() - 1].len() } }
+
+/// The lines a command for whole lines works on.
+priv fn Editor.span(e: Editor) -> (u64, u64) {
+    let (a, b) = e.selection()
+    (a.line, if b.col == 0 && b.line > a.line { b.line - 1 } else { b.line })
+}
+
+priv fn Editor.relines(mut e: Editor, from: u64, to: u64, fresh: Vec<str>) {
+    e.put(Pos { line: from, col: 0 }, Pos { line: to, col: e.lines[to].len() }, std.text.join(fresh, "\n"), false)
+    if fresh.len() > 1 || from != to { e.anchor = Pos { line: from, col: 0 }; e.caret = Pos { line: from + fresh.len() - 1, col: fresh[fresh.len() - 1].len() } }
+}
+
+pub fn Editor.indent(mut e: Editor, out: bool) {
+    let (from, to) = e.span()
+    if !out && from == to && !e.has_selection() {
+        let room = TAB - cells(e.lines[from], 0, e.caret.col) % TAB
+        e.type_text(std.text.repeat(" ", room))
+        return
+    }
+    let fresh: Vec<str> = []
+    for i in from..to + 1 {
+        let l = e.lines[i].clone()
+        fresh.push(if out { l[std.num.min<u64>(TAB, indent_of(l))..l.len()].clone() } else if l == "" { l } else { "    $l" })
+    }
+    let one = from == to
+    let col = e.caret.col
+    let was = e.lines[from].len()
+    e.relines(from, to, fresh)
+    if one { let now = e.lines[from].len(); e.caret = Pos { line: from, col: std.num.min<u64>(now, if out { col - std.num.min<u64>(col, was - now) } else { col + TAB }) }; e.anchor = e.caret }
+}
+
+pub fn Editor.comment(mut e: Editor, mark: str) {
+    let (from, to) = e.span()
+    let all = true
+    let deep: u64 = 1000
+    for i in from..to + 1 {
+        let l = std.text.trim(e.lines[i])
+        if l == "" { continue }
+        if !std.text.starts_with(l, mark) { all = false }
+        deep = std.num.min<u64>(deep, indent_of(e.lines[i]))
+    }
+    if deep == 1000 { return }
+    let fresh: Vec<str> = []
+    for i in from..to + 1 {
+        let l = e.lines[i].clone()
+        if std.text.trim(l) == "" { fresh.push(l); continue }
+        if all {
+            let at = indent_of(l)
+            let skip = at + mark.len()
+            if skip < l.len() && std.text.byte(l, skip) == 32 { skip += 1 }
+            fresh.push(std.text.concat(l[0..at], l[skip..l.len()]))
+        } else { fresh.push("${l[0..deep]}$mark ${l[deep..l.len()]}") }
+    }
+    let line = e.caret.line
+    e.relines(from, to, fresh)
+    if from == to { e.caret = Pos { line, col: e.lines[line].len() }; e.anchor = e.caret }
+}
+
+pub fn Editor.shift_lines(mut e: Editor, up: bool) {
+    let (from, to) = e.span()
+    if up && from == 0 || !up && to + 1 >= e.lines.len() { return }
+    let a = if up { from - 1 } else { from }
+    let b = if up { to } else { to + 1 }
+    let fresh: Vec<str> = []
+    if !up { fresh.push(e.lines[b].clone()) }
+    for i in from..to + 1 { fresh.push(e.lines[i].clone()) }
+    if up { fresh.push(e.lines[a].clone()) }
+    let caret = e.caret
+    let anchor = e.anchor
+    e.relines(a, b, fresh)
+    e.caret = Pos { line: if up { caret.line - 1 } else { caret.line + 1 }, col: caret.col }
+    e.anchor = Pos { line: if up { anchor.line - 1 } else { anchor.line + 1 }, col: anchor.col }
+}
+
+/// Copies the lines below themselves.
+pub fn Editor.twice(mut e: Editor) {
+    let (from, to) = e.span()
+    let text = e.between(Pos { line: from, col: 0 }, Pos { line: to, col: e.lines[to].len() })
+    let end = Pos { line: to, col: e.lines[to].len() }
+    let caret = e.caret
+    e.put(end, end, "\n$text", false)
+    e.caret = Pos { line: caret.line + to - from + 1, col: caret.col }
+    e.anchor = e.caret
+}
+
+/// What a cut or copy takes: the selection, or the whole line without one.
+pub fn Editor.take(mut e: Editor, cut: bool) -> str {
+    if e.has_selection() {
+        let text = e.selected()
+        if cut { e.paste("") }
+        return text
+    }
+    let line = e.caret.line
+    let text = "${e.lines[line]}\n"
+    if cut {
+        if line + 1 < e.lines.len() { e.put(Pos { line, col: 0 }, Pos { line: line + 1, col: 0 }, "", false) }
+        else { e.put(Pos { line, col: 0 }, Pos { line, col: e.lines[line].len() }, "", false) }
+    }
+    text
+}
+
+/// Tidies what can be tidied without a formatter: tabs, spaces at line ends and blank lines at the end.
+pub fn Editor.tidy(mut e: Editor) {
+    let fresh: Vec<str> = []
+    for l in e.lines { fresh.push(std.text.trim_end(l)) }
+    while fresh.len() > 1 && fresh[fresh.len() - 1] == "" { let _ = try fresh.pop() }
+    fresh.push("")
+    let text = std.text.join(fresh, "\n")
+    if text != e.text() { e.swap(text) }
+}
+
+/// The bracket that belongs to the one beside the caret.
+pub fn Editor.partner(e: Editor) -> Option<(Pos, Pos)> {
+    let l = e.lines[e.caret.line].clone()
+    for back in 0..2 {
+        if e.caret.col < back { continue }
+        let col = e.caret.col - back
+        if col >= l.len() { continue }
+        let b = std.text.byte(l, col)
+        let (other, ahead): (u8, bool) = match b { 40 => (41, true), 91 => (93, true), 123 => (125, true), 41 => (40, false), 93 => (91, false), 125 => (123, false), _ => (0, true) }
+        if other == 0 { continue }
+        let at = Pos { line: e.caret.line, col }
+        let depth: i64 = 0
+        let line = at.line
+        let c = col.to_i64()
+        while true {
+            let t = e.lines[line].clone()
+            while c >= 0 && c < t.len().to_i64() {
+                let x = std.text.byte(t, c.to_u64())
+                if x == b { depth += 1 } else if x == other { depth -= 1; if depth == 0 { return .Some((at, Pos { line, col: c.to_u64() })) } }
+                c += if ahead { 1 } else { -1 }
+            }
+            if ahead { line += 1; if line >= e.lines.len() { break }; c = 0 } else { if line == 0 { break }; line -= 1; c = e.lines[line].len().to_i64() - 1 }
+        }
+    }
+    .None
+}
+
+/// Forgets all rows after `most`, for text that is only looked at.
+pub fn Editor.lines_shown(mut e: Editor, most: u64) { while e.rows.len() > most { let _ = try e.rows.pop() } }

@@ -1,0 +1,66 @@
+/// The languages Sanguine can run, and what CSES calls them.
+namespace sanguine.lang
+
+pub struct Lang {
+    pub id: str
+    pub name: str
+    pub file: str
+    /// What `syntax` calls it.
+    pub grammar: str
+    pub cses: str
+    pub option: str
+    /// Nothing here means there is no compile step. `$` is not used, the file name is fixed.
+    pub build: Vec<str>
+    pub run: Vec<str>
+    pub starter: str
+    pub comment: str
+    /// Whether the memory cap can be a hard one. Virtual machines reserve far more than they use.
+    pub hard_cap: bool = true
+}
+
+pub const IDS: [str; 7] = ["python", "pypy", "cpp", "rust", "java", "c", "node"]
+
+pub fn of(id: str) -> Lang {
+    match id {
+        "python" => Lang {
+            id: "python", name: "Python 3", file: "main.py", grammar: "python", cses: "Python3", option: "CPython3", build: [], run: ["python3", "main.py"], comment: "#",
+            starter: "import sys\ninput = sys.stdin.readline\n\n\ndef main():\n    n = int(input())\n\n\nmain()\n"
+        }
+        // CSES has both. PyPy is many times faster in loops, and some limits cannot be met without it.
+        "pypy" => Lang {
+            id: "pypy", name: "Python 3 (PyPy)", file: "main.py", grammar: "python", cses: "Python3", option: "PyPy3", build: [], run: ["pypy3", "main.py"], comment: "#", hard_cap: false,
+            starter: of("python").starter
+        }
+        "rust" => Lang {
+            id: "rust", name: "Rust", file: "main.rs", grammar: "rust", cses: "Rust", option: "2021", build: ["rustc", "--edition", "2021", "-O", "-o", "main", "main.rs"], run: ["./main"], comment: "//",
+            starter: "use std::io::{self, Read};\n\nfn main() {\n    let mut input = String::new();\n    io::stdin().read_to_string(&mut input).unwrap();\n    let mut it = input.split_ascii_whitespace().map(|x| x.parse::<i64>().unwrap());\n    let n = it.next().unwrap();\n}\n"
+        }
+        "java" => Lang {
+            id: "java", name: "Java", file: "Main.java", grammar: "java", cses: "Java", option: "", build: ["javac", "-encoding", "UTF-8", "Main.java"], run: ["java", "-Xss64m", "-XX:+UseSerialGC", "Main"], comment: "//", hard_cap: false,
+            starter: "import java.io.*;\nimport java.util.*;\n\npublic class Main {\n    public static void main(String[] args) throws IOException {\n        BufferedReader in = new BufferedReader(new InputStreamReader(System.in));\n        int n = Integer.parseInt(in.readLine().trim());\n    }\n}\n"
+        }
+        "c" => Lang {
+            id: "c", name: "C", file: "main.c", grammar: "c", cses: "C", option: "", build: ["gcc", "-std=c99", "-Wall", "-O2", "-o", "main", "main.c", "-lm"], run: ["./main"], comment: "//",
+            starter: "#include <stdio.h>\n\nint main(void) {\n    int n;\n    scanf(\"%d\", &n);\n    return 0;\n}\n"
+        }
+        "node" => Lang {
+            id: "node", name: "Node.js", file: "main.js", grammar: "javascript", cses: "Node.js", option: "", build: [], run: ["node", "--stack-size=65500", "main.js"], comment: "//", hard_cap: false,
+            starter: "const data = require('fs').readFileSync(0, 'utf8').split(/\\s+/).map(Number);\nconst n = data[0];\n"
+        }
+        _ => Lang {
+            id: "cpp", name: "C++17", file: "main.cpp", grammar: "cpp", cses: "C++", option: "C++17", build: ["g++", "-std=c++17", "-O2", "-Wall", "-o", "main", "main.cpp"], run: ["./main"], comment: "//",
+            starter: "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n\n    int n;\n    cin >> n;\n}\n"
+        }
+    }
+}
+
+/// The program a language needs, so Settings can say which ones are missing.
+pub fn tool(l: Lang) -> str { if l.build.len() > 0 { l.build[0].clone() } else { l.run[0].clone() } }
+
+pub fn installed(l: Lang) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let name = tool(l)
+    for dir in std.text.split(std.sys.Env.var("PATH") ?? "/usr/bin", ":") {
+        if (try std.sys.Fs.exists("$dir/$name")).ok() ?? false { return true }
+    }
+    false
+}

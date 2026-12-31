@@ -1,0 +1,17 @@
+/// A window in the window: a shade over everything, and a card that rises into the middle.
+namespace sanguine.dialog
+
+@inline
+pub fn frame<M: std.Clone + std.Storable>(mut v: ui.View<M>, t: sanguine.paint.Theme, key: str, w: f32, h: f32, move shut: M, body: |mut ui.View<M>| -> ()) {
+    let shade = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, if t.dark { 0.58 } else { 0.34 })), fade_enter: true, fade_exit: true, overlay: true })
+    let float = v.style(ui.Style { fade_enter: true, fade_exit: true, enter_dy: 14.0, overlay: true })
+    let panel = v.style(ui.Style { bg: .Some(t.card), border: .Some(t.line), border_w: 1.0, radius: 14.0, clip_children: true, shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.35, overlay: true })
+    let vp = v.vp()
+    v.stack("$key-shade", ui.Box { w: sanguine.paint.pt(vp.w), h: sanguine.paint.pt(vp.h), style: shade }) { mut v => v.on_click(move shut) }
+    v.col("$key-place", ui.Box { w: sanguine.paint.pt(vp.w), h: sanguine.paint.pt(vp.h), align: .Center, justify: .Center, style: float }) { mut v =>
+        v.col(key, ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), style: panel }) { mut v =>
+            v.describe_dialog()
+            body(mut v)
+        }
+    }
+}

@@ -1,0 +1,256 @@
+/// The MCP server: `sanguine mcp`, started by an agent and spoken to over stdin and stdout.
+/// It shares the database with the window, which shows what an agent leaves there within a moment.
+namespace sanguine.mcp
+
+priv struct No { why: str }
+
+priv struct Server { db: sanguine.sql.Database, agent: str = "An agent" }
+
+priv const GUIDE: str = "Sanguine is the coding studio in which the person solves CSES problems. You are their coach. Call get_problem first: it returns the statement, limits, examples, the person's current code with line numbers, their last results, their notes and the help they already got. Then give the smallest help that gets them moving. give_nudge is one question or observation that does not name the technique. give_hint names the idea or the next step and has no solution code. highlight marks lines in their code with a short message. propose_fix is a complete solution shown as a diff that the person accepts or rejects. Use propose_fix only when they ask for the answer or the fix. Your help appears in the app, so keep your chat reply short and do not repeat a solution there. Run check_code before you propose a fix."
+
+priv const TOOLS: str = """
+[{"name":"get_problem","title":"Read the open problem","description":"Everything about one problem: statement, limits, examples, the person's current code with line numbers, latest results, notes, highlights and earlier help. Without arguments it is the problem open in the app.","inputSchema":{"type":"object","properties":{"problem":{"type":"string","description":"CSES task id or title. Leave out for the open problem."},"language":{"type":"string","enum":["python","pypy","cpp","rust","java","c","node"],"description":"Leave out for the language they are using."}}},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"get_code","title":"Read their code","description":"Only the person's current code with line numbers. Use it to look again after they changed something.","inputSchema":{"type":"object","properties":{"problem":{"type":"string"},"language":{"type":"string"}}},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"get_results","title":"Read runs and submissions","description":"The latest run in detail, with input, expected and actual output of each test, and the list of submissions.","inputSchema":{"type":"object","properties":{"problem":{"type":"string"}}},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"list_problems","title":"List problems","description":"Problems of the CSES set with section and status.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Words in the title."},"section":{"type":"string"},"status":{"type":"string","enum":["any","untouched","tried","solved"]}}},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"highlight","title":"Point at lines","description":"Marks lines in the person's code and shows a short message beside them. Say what to look at, not the answer.","inputSchema":{"type":"object","properties":{"line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"message":{"type":"string","description":"One short sentence."},"problem":{"type":"string"},"language":{"type":"string"}},"required":["line","message"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+{"name":"clear_highlights","title":"Clear highlights","description":"Removes all highlights from the problem.","inputSchema":{"type":"object","properties":{"problem":{"type":"string"}}},"annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},
+{"name":"give_nudge","title":"Give a nudge","description":"The smallest help: one question or observation that makes the person look in the right place. Do not name the algorithm.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"line":{"type":"integer","description":"A line this is about."},"problem":{"type":"string"}},"required":["text"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+{"name":"give_hint","title":"Give a hint","description":"Names the idea or the next step. No solution code. `backticks` show as code.","inputSchema":{"type":"object","properties":{"title":{"type":"string","description":"A few words."},"text":{"type":"string"},"line":{"type":"integer"},"problem":{"type":"string"}},"required":["title","text"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+{"name":"propose_fix","title":"Propose a full fix","description":"The complete corrected file. The person sees a diff against their code and accepts or rejects it. Only when they ask for it.","inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"The whole file, not a part of it."},"explanation":{"type":"string","description":"What was wrong and why this is right."},"problem":{"type":"string"},"language":{"type":"string"}},"required":["code","explanation"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+{"name":"check_code","title":"Try code","description":"Compiles and runs code against the saved tests without touching the person's code or history. Without code it runs what they have now.","inputSchema":{"type":"object","properties":{"code":{"type":"string"},"language":{"type":"string"},"problem":{"type":"string"}}},"annotations":{"readOnlyHint":true,"openWorldHint":false}}]
+"""
+
+priv fn text_of(v: std.json.Value, name: str) -> str { sanguine.cses.text_of(v, name) }
+priv fn line_of(v: std.json.Value, name: str) -> i64 { (try std.text.parse_i64(text_of(v, name))).ok() ?? 0 }
+
+priv fn target(mut s: Server, args: std.json.Value) -> sanguine.store.Problem needs { sanguine.native.Sys, std.sys.Fs } fails { No, sanguine.sql.Error } {
+    let asked = std.text.trim(text_of(args, "problem"))
+    let id: i64 = 0
+    if asked == "" { id = (try std.text.parse_i64(sanguine.store.get(mut s.db, "open_problem", "0")?)).ok() ?? 0 } else {
+        id = (try std.text.parse_i64(asked)).ok() ?? 0
+        if id == 0 {
+            let low = std.text.ascii_lower_str(asked)
+            for e in sanguine.store.entries(mut s.db)? { if std.text.ascii_lower_str(e.title) == low { id = e.id } }
+        }
+    }
+    if id == 0 { fail No { why: if asked == "" { "No problem is open in Sanguine yet. Pass a problem, or ask the person to open one." } else { "There is no problem called $asked." } } }
+    let .Some(p) = sanguine.store.problem(mut s.db, id)? else { fail No { why: "There is no problem $id." } }
+    p
+}
+
+priv fn language(mut s: Server, args: std.json.Value, id: i64) -> str needs { sanguine.native.Sys, std.sys.Fs } fails { No, sanguine.sql.Error } {
+    let asked = text_of(args, "language")
+    if asked != "" {
+        if sanguine.lang.of(asked).id != asked { fail No { why: "There is no language called $asked. Use cpp, python, rust, java, c or node." } }
+        return asked
+    }
+    let last = sanguine.store.last_lang(mut s.db, id)?
+    if last != "" { last } else { sanguine.store.get(mut s.db, "open_lang", "python")? }
+}
+
+priv fn code_now(mut s: Server, id: i64, lang: str) -> str needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    sanguine.store.draft(mut s.db, id, lang)? ?? sanguine.lang.of(lang).starter
+}
+
+priv fn numbered(code: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for l in std.text.split(code, "\n") { n += 1; std.text.push(mut out, "$n| $l\n") }
+    out
+}
+
+priv fn short(s: str, limit: u64) -> str {
+    if s.len() <= limit { return s.clone() }
+    "${std.text.from_utf8_lossy(std.bytes.of_str(s)[0..limit])}\n… (${s.len()} bytes in all)"
+}
+
+priv fn verdict_name(v: str) -> str {
+    match v {
+        "AC" => "Accepted", "WA" => "Wrong answer", "TLE" => "Time limit exceeded", "MLE" => "Memory limit exceeded", "RE" => "Runtime error", "CE" => "Compile error", "RAN" => "Finished, no expected output"
+        "ALT" => "Differs from the example, but this problem accepts several answers"
+        _ => v.clone()
+    }
+}
+
+priv fn run_told(mut s: Server, r: sanguine.store.Run) -> str needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let where = if r.remote { "on CSES" } else { "on the tests saved here" }
+    let out = "${if r.submit { "Submission" } else { "Run" }} ${r.id} in ${r.lang}, $where: ${if r.state == "done" { verdict_name(r.verdict) } else { r.state }}. ${r.passed} of ${r.total} tests passed, slowest ${r.time_ms} ms, ${r.memory_kb / 1024} MB.\n"
+    if r.message != "" { std.text.push(mut out, "${short(r.message, 4000)}\n") }
+    for c in sanguine.store.run_cases(mut s.db, r.id)? {
+        std.text.push(mut out, "Test ${c.no}: ${verdict_name(c.verdict)} (${c.time_ms} ms)\n")
+        if c.verdict != "AC" {
+            std.text.push(mut out, "input:\n${short(c.input, 1500)}\nexpected:\n${short(c.expected, 1500)}\ngot:\n${short(c.output, 1500)}\n")
+            if c.stderr != "" { std.text.push(mut out, "stderr:\n${short(c.stderr, 1500)}\n") }
+        }
+    }
+    out
+}
+
+priv fn problem_told(mut s: Server, args: std.json.Value) -> str needs { sanguine.native.Sys, std.sys.Fs } fails { No, sanguine.sql.Error } {
+    let p = target(mut s, args)?
+    let lang = language(mut s, args, p.id)?
+    let out = "# ${p.title} (CSES ${p.id})\n${p.section}. Time limit ${p.time_ms} ms, memory limit ${p.memory_mb} MB.\nhttps://cses.fi/problemset/task/${p.id}\n\n${sanguine.doc.plain(sanguine.doc.read(p.html))}\n"
+    for c in sanguine.store.cases(mut s.db, p.id)? { if c.custom { std.text.push(mut out, "\n## A test the person added\ninput:\n${short(c.input, 1500)}\nexpected:\n${short(c.output, 1500)}\n") } }
+    std.text.push(mut out, "\n# Their code ($lang)\n${numbered(code_now(mut s, p.id, lang)?)}")
+    if sanguine.store.last_run(mut s.db, p.id)? is .Some(r) { std.text.push(mut out, "\n# Latest result\n${run_told(mut s, r)?}") }
+    let note = sanguine.store.note(mut s.db, p.id)?
+    if note != "" { std.text.push(mut out, "\n# Their notes\n$note\n") }
+    let marks = sanguine.store.pointers(mut s.db, p.id, lang)?
+    if marks.len() > 0 {
+        std.text.push(mut out, "\n# Highlights in their code\n")
+        for m in marks { std.text.push(mut out, "lines ${m.line} to ${m.end_line}: ${m.message}\n") }
+    }
+    let given = sanguine.store.helps(mut s.db, p.id)?
+    if given.len() > 0 {
+        std.text.push(mut out, "\n# Help they already got, newest first\n")
+        for h in given { std.text.push(mut out, "${h.level} (${h.state}): ${if h.title != "" { "${h.title}. " } else { "" }}${h.body}\n") }
+    }
+    let spent = sanguine.store.spent(mut s.db, p.id)?
+    if spent > 60 { std.text.push(mut out, "\nThey have spent ${spent / 60} minutes on it.\n") }
+    out
+}
+
+priv fn allowed(mut s: Server, what: str, name: str) needs { sanguine.native.Sys, std.sys.Fs } fails { No, sanguine.sql.Error } {
+    if sanguine.store.get(mut s.db, "allow_$what", "1")? != "1" { fail No { why: "The person turned $name off in Sanguine's settings. Help in another way." } }
+}
+
+priv fn help(mut s: Server, args: std.json.Value, level: str) -> str needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { No, sanguine.sql.Error } {
+    let p = target(mut s, args)?
+    let body = std.text.trim(text_of(args, "text"))
+    if body == "" { fail No { why: "The text is empty." } }
+    let lang = language(mut s, args, p.id)?
+    let _ = sanguine.store.add_help(mut s.db, sanguine.store.Help { problem: p.id, lang, level: level.clone(), title: std.text.trim(text_of(args, "title")), body, line: line_of(args, "line"), agent: s.agent.clone() })?
+    sanguine.store.bump(mut s.db)?
+    "Shown to the person in ${p.title}."
+}
+
+priv fn tool(mut s: Server, name: str, args: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } fails { No, sanguine.sql.Error, std.sys.IoError } {
+    match name {
+        "get_problem" => problem_told(mut s, args)?
+        "get_code" => {
+            let p = target(mut s, args)?
+            let lang = language(mut s, args, p.id)?
+            "${p.title}, $lang\n${numbered(code_now(mut s, p.id, lang)?)}"
+        }
+        "get_results" => {
+            let p = target(mut s, args)?
+            let out = ""
+            if sanguine.store.last_run(mut s.db, p.id)? is .Some(r) { out = run_told(mut s, r)? }
+            for r in sanguine.store.submissions(mut s.db, p.id)? { std.text.push(mut out, "Submission ${r.id}: ${verdict_name(r.verdict)}, ${r.lang}, ${if r.remote { "CSES" } else { "local tests" }}\n") }
+            if out == "" { "They have not run anything for ${p.title} yet." } else { out }
+        }
+        "list_problems" => {
+            let query = std.text.ascii_lower_str(text_of(args, "query"))
+            let section = std.text.ascii_lower_str(text_of(args, "section"))
+            let status = text_of(args, "status")
+            let out = ""
+            let last = ""
+            for e in sanguine.store.entries(mut s.db)? {
+                if query != "" && !std.text.contains(std.text.ascii_lower_str(e.title), query) { continue }
+                if section != "" && !std.text.contains(std.text.ascii_lower_str(e.section), section) { continue }
+                if status == "untouched" && e.status != 0 || status == "tried" && e.status != 1 || status == "solved" && e.status < 2 { continue }
+                if e.section != last { std.text.push(mut out, "## ${e.section}\n"); last = e.section.clone() }
+                std.text.push(mut out, "${e.id} ${e.title}${match e.status { 1 => " (tried)", 2 => " (passes local tests)", 3 => " (accepted)", _ => "" }}\n")
+            }
+            if out == "" { "Nothing matches." } else { out }
+        }
+        "highlight" => {
+            allowed(mut s, "marks", "highlights")?
+            let p = target(mut s, args)?
+            let lang = language(mut s, args, p.id)?
+            let lines: Vec<str> = std.text.split(code_now(mut s, p.id, lang)?, "\n")
+            let line = line_of(args, "line")
+            let end = std.num.max<i64>(line_of(args, "end_line"), line)
+            if line < 1 || end > lines.len().to_i64() { fail No { why: "Their code has ${lines.len()} lines. Read it again with get_code." } }
+            let message = std.text.trim(text_of(args, "message"))
+            if message == "" { fail No { why: "The message is empty." } }
+            sanguine.store.add_pointer(mut s.db, p.id, lang, sanguine.store.Pointer { line, end_line: end, anchor: lines[(line - 1).to_u64()].clone(), message, agent: s.agent.clone() })?
+            sanguine.store.bump(mut s.db)?
+            "Line $line is highlighted."
+        }
+        "clear_highlights" => {
+            let p = target(mut s, args)?
+            sanguine.store.clear_pointers(mut s.db, p.id)?
+            sanguine.store.bump(mut s.db)?
+            "Cleared."
+        }
+        "give_nudge" => { allowed(mut s, "hints", "nudges and hints")?; help(mut s, args, "nudge")? }
+        "give_hint" => { allowed(mut s, "hints", "nudges and hints")?; help(mut s, args, "hint")? }
+        "propose_fix" => {
+            allowed(mut s, "fixes", "full fixes")?
+            let p = target(mut s, args)?
+            let lang = language(mut s, args, p.id)?
+            let code = text_of(args, "code")
+            if std.text.trim(code) == "" { fail No { why: "The code is empty." } }
+            let _ = sanguine.store.add_help(mut s.db, sanguine.store.Help { problem: p.id, lang: lang.clone(), level: "fix", title: "Code that works, for you to look at", body: std.text.trim(text_of(args, "explanation")), code, base: code_now(mut s, p.id, lang)?, agent: s.agent.clone() })?
+            sanguine.store.bump(mut s.db)?
+            if sanguine.store.get(mut s.db, "fix_direct", "0")? == "1" { "Put into their editor. They can undo it." } else { "The person sees it as a diff and decides whether to take it." }
+        }
+        "check_code" => {
+            let p = target(mut s, args)?
+            let lang = language(mut s, args, p.id)?
+            let code = text_of(args, "code")
+            if code == "" { code = code_now(mut s, p.id, lang)? }
+            let id = sanguine.store.new_run(mut s.db, p.id, lang, code, false, false)?
+            sanguine.judge.run(mut s.db, id, true)?
+            let out = match sanguine.store.run(mut s.db, id)? { .Some(r) => run_told(mut s, r)?, .None => "" }
+            sanguine.store.drop_run(mut s.db, id)?
+            out
+        }
+        _ => fail No { why: "There is no tool called $name." }
+    }
+}
+
+priv fn agent_name(raw: str) -> str {
+    match raw { "" => "An agent", "claude-code" => "Claude Code", "opencode" => "OpenCode", _ => if std.text.starts_with(raw, "codex") { "Codex" } else if std.text.starts_with(raw, "cursor") { "Cursor" } else { short(raw, 40) } }
+}
+
+/// One message in, and the answer to it, or nothing for messages that want none.
+priv fn answer(mut s: Server, line: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } {
+    let m = std.json.Value.parse(line) catch { _ => return "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"This is not JSON.\"}}" }
+    let id = match m.get("id") catch { _ => return "" } { .Null => return "", other => other.encode() }
+    let params = m.get("params") catch { _ => std.json.Value.Null }
+    let method = text_of(m, "method")
+    let result = match method {
+        "initialize" => {
+            let info = params.get("clientInfo") catch { _ => std.json.Value.Null }
+            s.agent = agent_name(text_of(info, "name"))
+            sanguine.store.set(mut s.db, "agent", "${s.agent}@${sanguine.store.now()}") catch { _ => () }
+            sanguine.store.bump(mut s.db) catch { _ => () }
+            let version = text_of(params, "protocolVersion")
+            "{\"protocolVersion\":${std.json.encode(if version == "" { "2025-06-18" } else { version })},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sanguine\",\"title\":\"Sanguine\",\"version\":\"${sanguine.VERSION}\"},\"instructions\":${std.json.encode(GUIDE)}}"
+        }
+        "ping" => "{}"
+        "tools/list" => "{\"tools\":${std.text.replace(TOOLS, "\n", "")}}"
+        "tools/call" => {
+            let args = params.get("arguments") catch { _ => std.json.Value.Null }
+            let (text, bad) = try { (tool(mut s, text_of(params, "name"), args)?, false) } catch { No { why } => (why, true), _ => ("Sanguine could not read or write its data. Try again.", true) }
+            "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}],\"isError\":$bad}"
+        }
+        _ => return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Unknown method.\"}}"
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+pub fn serve(move db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, sanguine.native.Sys } {
+    let s = Server { db: move db }
+    let held: Vec<u8> = []
+    loop {
+        let chunk = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in_max(mut chunk, 65_536) catch { _ => 0 }
+        if n == 0 { break }
+        for b in chunk.view_of() {
+            if b != 10 { held.push(b); continue }
+            let line = std.text.from_utf8_lossy(held)
+            held = []
+            if std.text.trim(line) == "" { continue }
+            let reply = answer(mut s, line)
+            if reply != "" {
+                let _ = try std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$reply\n").view_of())
+            }
+        }
+    }
+    let Server { db, agent: _ } = move s
+    sanguine.sql.Database.close(move db)
+}

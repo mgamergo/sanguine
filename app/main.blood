@@ -1,0 +1,100 @@
+namespace sanguine
+
+pub const VERSION: str = "0.1.0"
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    provide { sanguine.native.Sys, ui.WindowHost } { start() }
+}
+
+priv fn share() -> str needs { std.sys.Fs } {
+    let me = (try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? "/usr/bin/sanguine"
+    "${std.path.parent(std.path.parent(me) ?? "/usr") ?? "/usr"}/share/sanguine"
+}
+
+priv const UNWRITTEN: str = "Sanguine could not write its data."
+
+priv fn say(mut db: sanguine.sql.Database, key: str, value: str) needs { sanguine.native.Sys, std.sys.Fs } {
+    sanguine.store.set(mut db, key, value) catch { _ => () }
+}
+
+/// What a background copy was started for. It writes what came of it to the database, where the window sees it.
+priv fn job(name: str, id: i64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, sanguine.native.Sys } fails { sanguine.sql.Error, std.sys.IoError } {
+    let db = sanguine.store.open(sanguine.store.path())?
+    match name {
+        "judge" | "submit" => {
+            let why = try { if name == "judge" { sanguine.judge.run(mut db, id)? } else { sanguine.cses.submit(mut db, id)? }; "" } catch { sanguine.cses.Trouble { why, .. } => why, _ => UNWRITTEN.clone() }
+            let found = sanguine.store.run(mut db, id) catch { _ => .None }
+            if why != "" && found is .Some(r) {
+                r.state = "done"
+                r.verdict = "FAIL"
+                r.message = why
+                sanguine.store.save_run(mut db, r) catch { _ => () }
+            }
+        }
+        "sync" => {
+            let why = try { sanguine.cses.sync(mut db)?; "done" } catch { sanguine.cses.Trouble { why, .. } => "!$why", _ => "!$UNWRITTEN" }
+            say(mut db, "sync", why)
+        }
+        "login" => {
+            let why = try { sanguine.cses.login(mut db)?; "" } catch { sanguine.cses.Trouble { why, .. } => "!$why", _ => "!$UNWRITTEN" }
+            if why != "" { say(mut db, "login", why) }
+        }
+        _ => sanguine.cses.logout(mut db) catch { _ => () }
+    }
+    sanguine.store.bump(mut db) catch { _ => () }
+    sanguine.sql.Database.close(move db)
+}
+
+priv fn le(mut out: Vec<u8>, n: u64, bytes: u64) { let left = n; for _ in 0..bytes { out.push((left % 256).to_u8()); left /= 256 } }
+
+/// Three soft notes, made here, on whichever player the desktop has.
+priv fn bell() needs { std.sys.Env, std.sys.Fs, sanguine.native.Sys } {
+    let dir = sanguine.store.data_dir()
+    let file = "$dir/bell.wav"
+    let rate: u64 = 22050
+    let count = rate * 9 / 10
+    let wav: Vec<u8> = Vec.with_capacity(44 + count * 2)
+    wav.push_bytes(std.bytes.of_str("RIFF")); le(mut wav, 36 + count * 2, 4)
+    wav.push_bytes(std.bytes.of_str("WAVEfmt ")); le(mut wav, 16, 4); le(mut wav, 1, 2); le(mut wav, 1, 2)
+    le(mut wav, rate, 4); le(mut wav, rate * 2, 4); le(mut wav, 2, 2); le(mut wav, 16, 2)
+    wav.push_bytes(std.bytes.of_str("data")); le(mut wav, count * 2, 4)
+    let each = count / 3
+    for i in 0..count {
+        let t = (i % each).to_f64() / rate.to_f64()
+        let tone: f64 = match i / each { 0 => 659.3, 1 => 784.0, _ => 1046.5 }
+        let v = (std.f64.sin(t * tone * 6.283185307) * std.f64.exp(t * -9.0) * 9000.0).to_i64()
+        le(mut wav, (if v < 0 { v + 65536 } else { v }).to_u64(), 2)
+    }
+    std.sys.Fs.write(file, wav) catch { _ => return }
+    for player in ["pw-play", "paplay", "aplay"] { if sanguine.native.run("/", "/dev/null", "/dev/null", "/dev/null", [player.clone(), file.clone()], 5_000, 0).ending is .Fine { return } }
+}
+
+/// Opens the database and fills it from the bundled set the first time.
+pub fn ready() -> sanguine.sql.Database needs { sanguine.native.Sys, std.sys.Env, std.sys.Fs } fails { sanguine.sql.Error, std.sys.IoError } {
+    let db = sanguine.store.open(sanguine.store.path())?
+    let date = sanguine.store.get(mut db, "set_date", "") catch { _ => "" }
+    // A new version may read the bundled pages better, but a set the person synced since is newer than ours.
+    let by = sanguine.store.get(mut db, "set_by", "") catch { _ => "" }
+    if by != VERSION && !std.text.starts_with(date, "@") {
+        say(mut db, "set_by", VERSION)
+        let _ = sanguine.cses.unpack(mut db, "${share()}/problems.zst") catch { _ => 0 }
+    }
+    move db
+}
+
+priv fn start() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, sanguine.native.Sys, ui.WindowHost } {
+    sanguine.native.start()
+    let args = std.os.args()
+    let what = if args.len() > 0 { args[0].clone() } else { "" }
+    let id = if args.len() > 1 { (try std.text.parse_i64(args[1])).ok() ?? 0 } else { 0 }
+    try {
+        match what {
+            "judge" | "submit" | "sync" | "login" | "logout" => { job(what, id)?; 0 }
+            "mcp" => { sanguine.mcp.serve(ready()?); 0 }
+            "--version" => { std.sys.Stdio.write_out(std.bytes.of_str("sanguine $VERSION\n"))?; 0 }
+            "bell" => { bell(); 0 }
+            "" => sanguine.window.run(share())?
+            _ => { std.sys.Stdio.eprintln("usage: sanguine [mcp | --version]"); 2 }
+        }
+    } catch { _ => { std.sys.Stdio.eprintln("sanguine: the database in ${sanguine.store.data_dir()} could not be opened"); 1 } }
+}

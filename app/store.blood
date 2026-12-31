@@ -1,0 +1,321 @@
+/// Everything Sanguine remembers, in one SQLite file. The window, the judge, the sync and the MCP
+/// server are separate processes that meet here, so whoever changes something others show calls `bump`.
+namespace sanguine.store
+
+priv const SCHEMA: str = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS problem(id INTEGER PRIMARY KEY, title TEXT NOT NULL, section TEXT NOT NULL, pos INTEGER NOT NULL, time_ms INTEGER NOT NULL DEFAULT 1000, memory_mb INTEGER NOT NULL DEFAULT 512, html TEXT NOT NULL DEFAULT '', solved_by INTEGER NOT NULL DEFAULT 0, tried_by INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS testcase(id INTEGER PRIMARY KEY, problem_id INTEGER NOT NULL, input TEXT NOT NULL, output TEXT NOT NULL, custom INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS testcase_problem ON testcase(problem_id);
+CREATE TABLE IF NOT EXISTS progress(problem_id INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 0, starred INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0, lang TEXT NOT NULL DEFAULT '', opened_at INTEGER NOT NULL DEFAULT 0, solved_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS draft(problem_id INTEGER NOT NULL, lang TEXT NOT NULL, code TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS draft_one ON draft(problem_id, lang);
+CREATE TABLE IF NOT EXISTS note(problem_id INTEGER PRIMARY KEY, body TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS run(id INTEGER PRIMARY KEY, problem_id INTEGER NOT NULL, lang TEXT NOT NULL, code TEXT NOT NULL, submit INTEGER NOT NULL DEFAULT 0, remote INTEGER NOT NULL DEFAULT 0, remote_id INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'queued', verdict TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', time_ms INTEGER NOT NULL DEFAULT 0, memory_kb INTEGER NOT NULL DEFAULT 0, passed INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS run_problem ON run(problem_id);
+CREATE TABLE IF NOT EXISTS run_case(id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, no INTEGER NOT NULL, input TEXT NOT NULL, expected TEXT NOT NULL, output TEXT NOT NULL, stderr TEXT NOT NULL, verdict TEXT NOT NULL, time_ms INTEGER NOT NULL, memory_kb INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS run_case_run ON run_case(run_id);
+CREATE TABLE IF NOT EXISTS help(id INTEGER PRIMARY KEY, problem_id INTEGER NOT NULL, lang TEXT NOT NULL, level TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, line INTEGER NOT NULL DEFAULT 0, code TEXT NOT NULL DEFAULT '', base TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS help_problem ON help(problem_id);
+CREATE TABLE IF NOT EXISTS pointer(id INTEGER PRIMARY KEY, problem_id INTEGER NOT NULL, lang TEXT NOT NULL, line INTEGER NOT NULL, end_line INTEGER NOT NULL, anchor TEXT NOT NULL DEFAULT '', message TEXT NOT NULL, agent TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS pointer_problem ON pointer(problem_id);
+INSERT OR IGNORE INTO meta(key, value) VALUES('schema', '1');
+INSERT OR IGNORE INTO meta(key, value) VALUES('rev', '0');
+"""
+
+pub struct Problem {
+    pub id: i64
+    pub title: str
+    pub section: str
+    pub time_ms: i64 = 1000
+    pub memory_mb: i64 = 512
+    pub html: str = ""
+    pub solved_by: i64 = 0
+    pub tried_by: i64 = 0
+}
+
+/// A line of the problem list, with what the person did about it.
+pub struct Entry {
+    pub id: i64
+    pub title: str
+    pub section: str
+    pub solved_by: i64 = 0
+    pub tried_by: i64 = 0
+    /// 0 is untouched, 1 tried, 2 passes the tests here and 3 is accepted by CSES.
+    pub status: i64 = 0
+    pub starred: bool = false
+    pub ready: bool = false
+}
+
+@derive(Eq)
+pub struct Case { pub id: i64 = 0, pub input: str, pub output: str, pub custom: bool = false }
+
+pub struct Run {
+    pub id: i64 = 0
+    pub problem: i64 = 0
+    pub lang: str = ""
+    pub code: str = ""
+    pub submit: bool = false
+    pub remote: bool = false
+    pub remote_id: i64 = 0
+    pub state: str = ""
+    pub verdict: str = ""
+    pub message: str = ""
+    pub time_ms: i64 = 0
+    pub memory_kb: i64 = 0
+    pub passed: i64 = 0
+    pub total: i64 = 0
+    pub at: i64 = 0
+}
+
+pub struct RunCase {
+    pub no: i64 = 0
+    pub input: str = ""
+    pub expected: str = ""
+    pub output: str = ""
+    pub stderr: str = ""
+    pub verdict: str = ""
+    pub time_ms: i64 = 0
+    pub memory_kb: i64 = 0
+}
+
+pub struct Help {
+    pub id: i64 = 0
+    pub problem: i64 = 0
+    pub lang: str = ""
+    /// nudge, hint or fix.
+    pub level: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub line: i64 = 0
+    pub code: str = ""
+    pub base: str = ""
+    pub agent: str = ""
+    /// new, seen, applied or dismissed.
+    pub state: str = ""
+    pub at: i64 = 0
+}
+
+pub struct Pointer {
+    pub id: i64 = 0
+    pub line: i64 = 0
+    pub end_line: i64 = 0
+    /// The text of the first line when it was pointed at, so the mark follows the line.
+    pub anchor: str = ""
+    pub message: str = ""
+    pub agent: str = ""
+}
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("SANGUINE_HOME") is .Some(d) { return d.clone() }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(d) { if d != "" { return "$d/sanguine" } }
+    "${std.sys.Env.var("HOME") ?? "."}/.local/share/sanguine"
+}
+
+pub fn path() -> str needs { std.sys.Env } { "${data_dir()}/sanguine.db" }
+
+priv fn prepare(mut db: sanguine.sql.Database, fresh: bool) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    if fresh { let _ = db.run("PRAGMA journal_mode=WAL")? }
+    let _ = db.run(SCHEMA)?
+    let _ = db.run("PRAGMA synchronous=NORMAL")?
+}
+
+pub fn open(file: str) -> sanguine.sql.Database needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+    let fresh = !std.sys.Fs.exists(file)?
+    if fresh { std.sys.Fs.write(file, [])? }
+    let db = sanguine.sql.open(file)?
+    match try prepare(mut db, fresh) {
+        .Ok(_) => move db
+        .Err(e) => { sanguine.sql.Database.close(move db); fail e }
+    }
+}
+
+pub fn now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+priv fn t(s: str) -> sanguine.sql.Val { .Text(s.clone()) }
+priv fn n(i: i64) -> sanguine.sql.Val { .Int(i) }
+
+priv fn text_at(r: sanguine.sql.Rows, row: u64, col: u64) -> str { r.text(row, col) }
+priv fn int_at(r: sanguine.sql.Rows, row: u64, col: u64) -> i64 { r.int(row, col) }
+
+pub fn get(mut db: sanguine.sql.Database, key: str, fallback: str) -> str needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let r = db.run("SELECT value FROM meta WHERE key = ?", [t(key)])?
+    if r.is_empty() { fallback.clone() } else { text_at(r, 0, 0) }
+}
+
+pub fn set(mut db: sanguine.sql.Database, key: str, value: str) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [t(key), t(value)])?
+}
+
+pub fn bump(mut db: sanguine.sql.Database) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'rev'")?
+}
+
+pub fn rev(mut db: sanguine.sql.Database) -> str needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } { get(mut db, "rev", "0")? }
+
+pub fn put_problem(mut db: sanguine.sql.Database, p: Problem, pos: i64, cases: Vec<Case>) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO problem(id, title, section, pos, time_ms, memory_mb, html, solved_by, tried_by) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title = excluded.title, section = excluded.section, pos = excluded.pos, time_ms = excluded.time_ms, memory_mb = excluded.memory_mb, html = excluded.html, solved_by = excluded.solved_by, tried_by = excluded.tried_by",
+        [n(p.id), t(p.title), t(p.section), n(pos), n(p.time_ms), n(p.memory_mb), t(p.html), n(p.solved_by), n(p.tried_by)])?
+    if cases.len() > 0 {
+        let _ = db.run("DELETE FROM testcase WHERE problem_id = ? AND custom = 0", [n(p.id)])?
+        for c in cases { let _ = db.run("INSERT INTO testcase(problem_id, input, output, custom) VALUES(?, ?, ?, 0)", [n(p.id), t(c.input), t(c.output)])? }
+    }
+}
+
+pub fn entries(mut db: sanguine.sql.Database) -> Vec<Entry> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let r = db.run("SELECT p.id, p.title, p.section, p.solved_by, p.tried_by, COALESCE(g.status, 0), COALESCE(g.starred, 0), length(p.html) FROM problem p LEFT JOIN progress g ON g.problem_id = p.id ORDER BY p.pos")?
+    let out: Vec<Entry> = Vec.with_capacity(r.len())
+    for i in 0..r.len() {
+        out.push(Entry { id: int_at(r, i, 0), title: text_at(r, i, 1), section: text_at(r, i, 2), solved_by: int_at(r, i, 3), tried_by: int_at(r, i, 4), status: int_at(r, i, 5), starred: int_at(r, i, 6) != 0, ready: int_at(r, i, 7) > 0 })
+    }
+    out
+}
+
+pub fn problem(mut db: sanguine.sql.Database, id: i64) -> Option<Problem> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let r = db.run("SELECT id, title, section, time_ms, memory_mb, html, solved_by, tried_by FROM problem WHERE id = ?", [n(id)])?
+    if r.is_empty() { return .None }
+    .Some(Problem { id: int_at(r, 0, 0), title: text_at(r, 0, 1), section: text_at(r, 0, 2), time_ms: int_at(r, 0, 3), memory_mb: int_at(r, 0, 4), html: text_at(r, 0, 5), solved_by: int_at(r, 0, 6), tried_by: int_at(r, 0, 7) })
+}
+
+pub fn cases(mut db: sanguine.sql.Database, id: i64) -> Vec<Case> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let r = db.run("SELECT id, input, output, custom FROM testcase WHERE problem_id = ? ORDER BY custom, id", [n(id)])?
+    let out: Vec<Case> = []
+    for i in 0..r.len() { out.push(Case { id: int_at(r, i, 0), input: text_at(r, i, 1), output: text_at(r, i, 2), custom: int_at(r, i, 3) != 0 }) }
+    out
+}
+
+pub fn add_case(mut db: sanguine.sql.Database, id: i64, input: str, output: str) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO testcase(problem_id, input, output, custom) VALUES(?, ?, ?, 1)", [n(id), t(input), t(output)])?
+}
+pub fn save_case(mut db: sanguine.sql.Database, c: Case) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("UPDATE testcase SET input = ?, output = ? WHERE id = ? AND custom = 1", [t(c.input), t(c.output), n(c.id)])?
+}
+pub fn drop_case(mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("DELETE FROM testcase WHERE id = ? AND custom = 1", [n(id)])?
+}
+
+priv fn touch(mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT OR IGNORE INTO progress(problem_id) VALUES(?)", [n(id)])?
+}
+
+pub fn opened(mut db: sanguine.sql.Database, id: i64, lang: str) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    touch(mut db, id)?
+    let _ = db.run("UPDATE progress SET opened_at = ?, lang = ? WHERE problem_id = ?", [n(now()), t(lang), n(id)])?
+    set(mut db, "open_problem", "$id")?
+    set(mut db, "open_lang", lang)?
+}
+
+/// A status only goes up, so a later wrong answer does not take a solved problem away.
+pub fn reached(mut db: sanguine.sql.Database, id: i64, status: i64) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    touch(mut db, id)?
+    if status >= 2 { let _ = db.run("UPDATE progress SET solved_at = ? WHERE problem_id = ? AND status < 2", [n(now()), n(id)])? }
+    let _ = db.run("UPDATE progress SET status = ? WHERE problem_id = ? AND status < ?", [n(status), n(id), n(status)])?
+}
+
+pub fn star(mut db: sanguine.sql.Database, id: i64, on: bool) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    touch(mut db, id)?
+    let _ = db.run("UPDATE progress SET starred = ? WHERE problem_id = ?", [n(if on { 1 } else { 0 }), n(id)])?
+}
+
+pub fn spent(mut db: sanguine.sql.Database, id: i64) -> i64 needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    int_at(db.run("SELECT seconds FROM progress WHERE problem_id = ?", [n(id)])?, 0, 0)
+}
+pub fn set_spent(mut db: sanguine.sql.Database, id: i64, seconds: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    touch(mut db, id)?
+    let _ = db.run("UPDATE progress SET seconds = ? WHERE problem_id = ?", [n(seconds), n(id)])?
+}
+
+pub fn last_lang(mut db: sanguine.sql.Database, id: i64) -> str needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    text_at(db.run("SELECT lang FROM progress WHERE problem_id = ?", [n(id)])?, 0, 0)
+}
+
+pub fn draft(mut db: sanguine.sql.Database, id: i64, lang: str) -> Option<str> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let r = db.run("SELECT code FROM draft WHERE problem_id = ? AND lang = ?", [n(id), t(lang)])?
+    if r.is_empty() { .None } else { .Some(text_at(r, 0, 0)) }
+}
+pub fn set_draft(mut db: sanguine.sql.Database, id: i64, lang: str, code: str) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO draft(problem_id, lang, code, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(problem_id, lang) DO UPDATE SET code = excluded.code, updated_at = excluded.updated_at", [n(id), t(lang), t(code), n(now())])?
+}
+
+pub fn note(mut db: sanguine.sql.Database, id: i64) -> str needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    text_at(db.run("SELECT body FROM note WHERE problem_id = ?", [n(id)])?, 0, 0)
+}
+pub fn set_note(mut db: sanguine.sql.Database, id: i64, body: str) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO note(problem_id, body, updated_at) VALUES(?, ?, ?) ON CONFLICT(problem_id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at", [n(id), t(body), n(now())])?
+}
+
+pub fn new_run(mut db: sanguine.sql.Database, problem: i64, lang: str, code: str, submit: bool, remote: bool) -> i64 needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO run(problem_id, lang, code, submit, remote, created_at) VALUES(?, ?, ?, ?, ?, ?)", [n(problem), t(lang), t(code), n(if submit { 1 } else { 0 }), n(if remote { 1 } else { 0 }), n(now())])?
+    db.last_id()
+}
+
+priv const RUN: str = "SELECT id, problem_id, lang, code, submit, remote, remote_id, state, verdict, message, time_ms, memory_kb, passed, total, created_at FROM run"
+
+priv fn runs_of(r: sanguine.sql.Rows) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for i in 0..r.len() {
+        out.push(Run { id: int_at(r, i, 0), problem: int_at(r, i, 1), lang: text_at(r, i, 2), code: text_at(r, i, 3), submit: int_at(r, i, 4) != 0, remote: int_at(r, i, 5) != 0, remote_id: int_at(r, i, 6), state: text_at(r, i, 7), verdict: text_at(r, i, 8), message: text_at(r, i, 9), time_ms: int_at(r, i, 10), memory_kb: int_at(r, i, 11), passed: int_at(r, i, 12), total: int_at(r, i, 13), at: int_at(r, i, 14) })
+    }
+    out
+}
+
+pub fn run(mut db: sanguine.sql.Database, id: i64) -> Option<Run> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let all = runs_of(db.run("$RUN WHERE id = ?", [n(id)])?)
+    (try all.pop()).ok()
+}
+pub fn submissions(mut db: sanguine.sql.Database, problem: i64) -> Vec<Run> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    runs_of(db.run("$RUN WHERE problem_id = ? AND submit = 1 ORDER BY id DESC LIMIT 100", [n(problem)])?)
+}
+pub fn last_run(mut db: sanguine.sql.Database, problem: i64) -> Option<Run> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let all = runs_of(db.run("$RUN WHERE problem_id = ? ORDER BY id DESC LIMIT 1", [n(problem)])?)
+    (try all.pop()).ok()
+}
+pub fn save_run(mut db: sanguine.sql.Database, r: Run) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("UPDATE run SET remote_id = ?, state = ?, verdict = ?, message = ?, time_ms = ?, memory_kb = ?, passed = ?, total = ? WHERE id = ?", [n(r.remote_id), t(r.state), t(r.verdict), t(r.message), n(r.time_ms), n(r.memory_kb), n(r.passed), n(r.total), n(r.id)])?
+}
+
+pub fn drop_run(mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("DELETE FROM run_case WHERE run_id = ?", [n(id)])?
+    let _ = db.run("DELETE FROM run WHERE id = ?", [n(id)])?
+}
+
+pub fn put_run_case(mut db: sanguine.sql.Database, run: i64, c: RunCase) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO run_case(run_id, no, input, expected, output, stderr, verdict, time_ms, memory_kb) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [n(run), n(c.no), t(c.input), t(c.expected), t(c.output), t(c.stderr), t(c.verdict), n(c.time_ms), n(c.memory_kb)])?
+}
+pub fn run_cases(mut db: sanguine.sql.Database, run: i64) -> Vec<RunCase> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let r = db.run("SELECT no, input, expected, output, stderr, verdict, time_ms, memory_kb FROM run_case WHERE run_id = ? ORDER BY no", [n(run)])?
+    let out: Vec<RunCase> = []
+    for i in 0..r.len() { out.push(RunCase { no: int_at(r, i, 0), input: text_at(r, i, 1), expected: text_at(r, i, 2), output: text_at(r, i, 3), stderr: text_at(r, i, 4), verdict: text_at(r, i, 5), time_ms: int_at(r, i, 6), memory_kb: int_at(r, i, 7) }) }
+    out
+}
+
+pub fn add_help(mut db: sanguine.sql.Database, h: Help) -> i64 needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO help(problem_id, lang, level, title, body, line, code, base, agent, state, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)", [n(h.problem), t(h.lang), t(h.level), t(h.title), t(h.body), n(h.line), t(h.code), t(h.base), t(h.agent), n(now())])?
+    db.last_id()
+}
+pub fn helps(mut db: sanguine.sql.Database, problem: i64) -> Vec<Help> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let r = db.run("SELECT id, problem_id, lang, level, title, body, line, code, base, agent, state, created_at FROM help WHERE problem_id = ? ORDER BY id DESC", [n(problem)])?
+    let out: Vec<Help> = []
+    for i in 0..r.len() { out.push(Help { id: int_at(r, i, 0), problem: int_at(r, i, 1), lang: text_at(r, i, 2), level: text_at(r, i, 3), title: text_at(r, i, 4), body: text_at(r, i, 5), line: int_at(r, i, 6), code: text_at(r, i, 7), base: text_at(r, i, 8), agent: text_at(r, i, 9), state: text_at(r, i, 10), at: int_at(r, i, 11) }) }
+    out
+}
+pub fn set_help(mut db: sanguine.sql.Database, id: i64, state: str) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("UPDATE help SET state = ? WHERE id = ?", [t(state), n(id)])?
+}
+
+pub fn add_pointer(mut db: sanguine.sql.Database, problem: i64, lang: str, p: Pointer) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO pointer(problem_id, lang, line, end_line, anchor, message, agent, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)", [n(problem), t(lang), n(p.line), n(p.end_line), t(p.anchor), t(p.message), t(p.agent), n(now())])?
+}
+pub fn pointers(mut db: sanguine.sql.Database, problem: i64, lang: str) -> Vec<Pointer> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let r = db.run("SELECT id, line, end_line, anchor, message, agent FROM pointer WHERE problem_id = ? AND lang = ? ORDER BY line, id", [n(problem), t(lang)])?
+    let out: Vec<Pointer> = []
+    for i in 0..r.len() { out.push(Pointer { id: int_at(r, i, 0), line: int_at(r, i, 1), end_line: int_at(r, i, 2), anchor: text_at(r, i, 3), message: text_at(r, i, 4), agent: text_at(r, i, 5) }) }
+    out
+}
+pub fn clear_pointers(mut db: sanguine.sql.Database, problem: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("DELETE FROM pointer WHERE problem_id = ?", [n(problem)])?
+}
+pub fn drop_pointer(mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("DELETE FROM pointer WHERE id = ?", [n(id)])?
+}

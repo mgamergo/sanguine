@@ -1,0 +1,210 @@
+/// The settings window.
+namespace sanguine.settings
+
+priv const W: f32 = 900.0
+priv const H: f32 = 620.0
+priv const NAV: f32 = 200.0
+
+priv fn nav(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, key: str, sign: str, name: str, to: sanguine.state.Page) {
+    let on = s.page == to
+    let look = v.style(ui.Style { bg: if on { .Some(t.hover) } else { .None }, hover_bg: .Some(t.hover), radius: 7.0 })
+    v.row(key, ui.Box { h: sanguine.paint.pt(34.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: look }) { mut v =>
+        v.on_click(.Page(to))
+        sanguine.paint.icon(mut v, "sign", sign, 15.0, if on { t.blood } else { t.mid })
+        sanguine.paint.text(mut v, "name", name, 13.5, if on { sanguine.paint.MEDIUM } else { sanguine.paint.SANS }, if on { t.ink } else { t.mid })
+    }
+}
+
+pub fn open(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State) {
+    let vp = v.vp()
+    let w = std.num.min<f32>(W, vp.w - 40.0)
+    let h = std.num.min<f32>(H, vp.h - 40.0)
+    sanguine.dialog.frame(mut v, t, "settings", w, h, .Settings(false)) { mut v =>
+        v.row("both", ui.Box { h: sanguine.paint.pt(h) }) { mut v =>
+            let side = v.style(ui.Style { bg: .Some(t.strip) })
+            v.col("nav", ui.Box { w: sanguine.paint.pt(NAV), h: sanguine.paint.pt(h), gap: 2.0, pad: ui.Insets.all(12.0), style: side }) { mut v =>
+                v.row("title", ui.Box { h: sanguine.paint.pt(40.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => sanguine.paint.text(mut v, "words", "Settings", 17.0, sanguine.paint.BOLD, t.ink) }
+                nav(mut v, t, s, "general", sanguine.icon.PALETTE, "General", .General)
+                nav(mut v, t, s, "editor", sanguine.icon.CODE_XML, "Editor", .Editor)
+                nav(mut v, t, s, "problems", sanguine.icon.DATABASE, "Problem set", .Problems)
+                nav(mut v, t, s, "languages", sanguine.icon.CPU, "Languages", .Languages)
+                nav(mut v, t, s, "account", sanguine.icon.USER, "CSES account", .Account)
+                nav(mut v, t, s, "agents", sanguine.icon.PLUG, "Agents (MCP)", .Agents)
+                nav(mut v, t, s, "shortcuts", sanguine.icon.KEYBOARD, "Shortcuts", .Shortcuts)
+                nav(mut v, t, s, "about", sanguine.icon.INFO, "About", .About)
+            }
+            let inner = w - NAV - 56.0
+            let enter = v.style(ui.Style { fade_enter: true, enter_dy: 6.0 })
+            let key = match s.page { .General => "general", .Editor => "editor", .Problems => "problems", .Languages => "languages", .Account => "account", .Agents => "agents", .Shortcuts => "shortcuts", .About => "about" }
+            v.col("page-$key", ui.Box { w: sanguine.paint.pt(w - NAV), h: sanguine.paint.pt(h), style: enter }) { mut v =>
+                v.row("bar", ui.Box { h: sanguine.paint.pt(44.0), align: .Center, justify: .End, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => sanguine.paint.tap(mut v, t, "close", sanguine.icon.X, "Close", t.dim, false, .Settings(false)) }
+                v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
+                    v.col("body", ui.Box { pad: ui.Insets { left: 28.0, top: 0.0, right: 28.0, bottom: 28.0 }, gap: 4.0 }) { mut v =>
+                        match s.page {
+                            .General => general(mut v, t, s, inner)
+                            .Editor => editor(mut v, t, s, inner)
+                            .Problems => problems(mut v, t, s, inner)
+                            .Languages => languages(mut v, t, s, inner)
+                            .Account => account(mut v, t, s, inner)
+                            .Agents => agents(mut v, t, s, inner)
+                            .Shortcuts => shortcuts(mut v, t, inner)
+                            .About => about(mut v, t, inner)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn title(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, name: str, about: str, w: f32) {
+    sanguine.paint.text(mut v, "title", name, 20.0, sanguine.paint.BOLD, t.ink)
+    if about != "" { sanguine.statement.prose(mut v, t, "about", about, w, t.mid) }
+    v.spacer("under", .Fill, sanguine.paint.pt(10.0))
+}
+
+/// One setting: what it is on the left, its control on the right.
+@inline
+priv fn line(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, key: str, name: str, about: str, control: |mut ui.View<sanguine.state.Msg>| -> ()) {
+    v.row(key, ui.Box { h: sanguine.paint.pt(if about == "" { 48.0 } else { 58.0 }), align: .Center, gap: 16.0 }) { mut v =>
+        v.col("what", ui.Box { gap: 3.0 }) { mut v =>
+            sanguine.paint.text(mut v, "name", name, 14.0, sanguine.paint.MEDIUM, t.ink)
+            if about != "" { sanguine.paint.text(mut v, "about", about, 12.5, sanguine.paint.SANS, t.dim) }
+        }
+        control(mut v)
+    }
+    sanguine.paint.across(mut v, "$key-line", t)
+}
+
+priv fn switch(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, key: str, name: str, about: str) {
+    line(mut v, t, key, name, about) { mut v => sanguine.paint.toggle(mut v, t, "on", name, s.has(key), .Flag(key.clone())) }
+}
+
+priv fn general(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    title(mut v, t, "General", "", w)
+    line(mut v, t, "look", "Appearance", "") { mut v => sanguine.paint.segments(mut v, t, "pick", ["Dark", "Light"], if s.dark { 0 } else { 1 }, 80.0) { i => .Dark(i == 0) } }
+    line(mut v, t, "clock", "Countdown", "How long the timer counts down from") { mut v => stepper(mut v, t, "${s.clock_limit} min", .ClockLimit(-5), .ClockLimit(5)) }
+    switch(mut v, t, s, "autoclock", "Start the timer with each problem", "It starts when you open a problem you have not solved")
+    switch(mut v, t, s, "sound", "Sound when time is up", "")
+}
+
+priv fn stepper(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, value: str, move less: sanguine.state.Msg, move more: sanguine.state.Msg) {
+    v.row("stepper", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+        sanguine.paint.tap(mut v, t, "less", sanguine.icon.CHEVRON_LEFT, "Less", t.mid, false, move less)
+        v.row("value", ui.Box { w: sanguine.paint.pt(64.0), align: .Center, justify: .Center }) { mut v => sanguine.paint.text(mut v, "words", value, 13.5, sanguine.paint.MEDIUM, t.ink) }
+        sanguine.paint.tap(mut v, t, "more", sanguine.icon.CHEVRON_RIGHT, "More", t.mid, false, move more)
+    }
+}
+
+priv fn editor(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    title(mut v, t, "Editor", "", w)
+    line(mut v, t, "size", "Font size", "Ctrl + and Ctrl - change it too") { mut v => stepper(mut v, t, "${s.code_size}", .CodeSize(-1), .CodeSize(1)) }
+    line(mut v, t, "lang", "Language for new problems", "Each problem remembers the last one you used") { mut v =>
+        sanguine.paint.button(mut v, t, "now", "", sanguine.lang.of(s.lang).name, .Soft, .Page(.Languages))
+    }
+    v.spacer("room", .Fill, sanguine.paint.pt(12.0))
+    sanguine.board.still(mut v, t, "sample", sanguine.lang.of(s.lang).starter, sanguine.lang.of(s.lang).grammar, s.code_size.to_f32(), w, 20)
+}
+
+priv fn problems(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    let done: u64 = 0
+    for e in s.entries { if e.status >= 2 { done += 1 } }
+    title(mut v, t, "Problem set", "${s.entries.len()} problems in ${s.sections.len()} sections come with the app, so everything works offline.", w)
+    line(mut v, t, "done", "Solved", "") { mut v => sanguine.paint.text(mut v, "n", "$done of ${s.entries.len()}", 14.0, sanguine.paint.MEDIUM, t.green) }
+    let going = std.text.contains(s.sync, "/")
+    let note = if going { "Reading from cses.fi, ${s.sync}" } else if std.text.starts_with(s.sync, "!") { s.sync[1..s.sync.len()].clone() } else { "Last read ${s.set_date}" }
+    line(mut v, t, "sync", "Read the set again from CSES", note) { mut v =>
+        if going { sanguine.paint.icon(mut v, "going", sanguine.icon.LOADER_CIRCLE, 16.0, t.blood) } else { sanguine.paint.button(mut v, t, "go", sanguine.icon.REFRESH_CW, "Sync", .Soft, .Sync) }
+    }
+    if going {
+        let parts: Vec<str> = std.text.split(s.sync, "/")
+        let part = if parts.len() == 2 { ((try std.text.parse_i64(parts[0])).ok() ?? 0).to_f32() / std.num.max<i64>((try std.text.parse_i64(parts[1])).ok() ?? 1, 1).to_f32() } else { 0.0 }
+        v.spacer("above", .Fill, sanguine.paint.pt(8.0))
+        sanguine.work.progress(mut v, t, "bar", part, w, t.blood)
+    }
+    v.spacer("room", .Fill, sanguine.paint.pt(10.0))
+    sanguine.statement.prose(mut v, t, "licence", "The statements are from the CSES Problem Set by Antti Laaksonen and others, used under CC BY-NC-SA 4.0.", w, t.dim)
+}
+
+priv fn languages(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    title(mut v, t, "Languages", "Run and Submit use the compilers on this computer. Time and memory are measured the way the kernel counts them.", w)
+    for i in 0..sanguine.lang.IDS.len() {
+        let l = sanguine.lang.of(sanguine.lang.IDS[i])
+        let there = false
+        for x in s.tools { if x == l.id { there = true } }
+        line(mut v, t, l.id, l.name, if there { sanguine.lang.tool(l) } else { "${sanguine.lang.tool(l)} is not installed" }) { mut v =>
+            if s.lang == l.id { sanguine.paint.pill(mut v, t, "now", sanguine.icon.CHECK, "In use", t.green) }
+            else if there { sanguine.paint.button(mut v, t, "use", "", "Use", .Soft, .Lang(l.id.clone())) }
+            else { sanguine.paint.pill(mut v, t, "gone", "", "Missing", t.dim) }
+        }
+    }
+}
+
+priv fn account(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    title(mut v, t, "CSES account", "With an account, Submit sends your code to CSES, which judges it on all of its tests. Without one, Submit uses the tests saved here.", w)
+    if s.account != "" {
+        line(mut v, t, "who", "Signed in as ${s.account}", "The key is in a file only you can read") { mut v => sanguine.paint.button(mut v, t, "out", sanguine.icon.LOG_OUT, "Sign out", .Soft, .Logout) }
+        switch(mut v, t, s, "remote", "Submit to CSES", "Turn it off to judge on this computer only")
+        return
+    }
+    if s.login == "waiting" {
+        line(mut v, t, "wait", "Waiting for you to approve it on cses.fi", "A page opened in your browser") { mut v => sanguine.paint.button(mut v, t, "stop", "", "Cancel", .Quiet, .StopLogin) }
+        if s.login_url != "" { v.row("again", ui.Box { pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v => sanguine.paint.button(mut v, t, "open", sanguine.icon.EXTERNAL_LINK, "Open the page again", .Soft, .Link(s.login_url.clone())) } }
+        return
+    }
+    line(mut v, t, "in", "Not signed in", if std.text.starts_with(s.login, "!") { s.login[1..s.login.len()].clone() } else { "You approve it on cses.fi. Sanguine never sees your password." }) { mut v => sanguine.paint.button(mut v, t, "go", sanguine.icon.LOG_IN, "Sign in", .Strong, .Login) }
+}
+
+priv fn snippet(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, key: str, name: str, text: str, w: f32) {
+    v.col(key, ui.Box { gap: 6.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+        sanguine.paint.text(mut v, "name", name, 12.5, sanguine.paint.MEDIUM, t.mid)
+        sanguine.statement.sample(mut v, t, "text", text, w)
+    }
+}
+
+priv fn agents(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    title(mut v, t, "Agents (MCP)", "Any agent that speaks MCP can help you here. It reads the open problem, your code, your results and your notes, and leaves its help in the Hints tab.", w)
+    let parts: Vec<str> = std.text.split(s.agent, "@")
+    let seen = if parts.len() == 2 { "${parts[0]}, ${sanguine.paint.ago(s.now, (try std.text.parse_i64(parts[1])).ok() ?? 0)}" } else { "Nobody yet" }
+    line(mut v, t, "seen", "Last connected", "") { mut v => sanguine.paint.text(mut v, "who", seen, 13.5, sanguine.paint.MEDIUM, if parts.len() == 2 { t.green } else { t.dim }) }
+    snippet(mut v, t, "claude", "Claude Code", "claude mcp add sanguine -- ${s.exe} mcp", w)
+    snippet(mut v, t, "codex", "Codex", "codex mcp add sanguine -- ${s.exe} mcp", w)
+    snippet(mut v, t, "json", "Others", "{\n  \"mcpServers\": {\n    \"sanguine\": { \"command\": \"${s.exe}\", \"args\": [\"mcp\"] }\n  }\n}", w)
+    v.spacer("room", .Fill, sanguine.paint.pt(14.0))
+    sanguine.paint.text(mut v, "may", "What agents may do", 15.0, sanguine.paint.BOLD, t.ink)
+    switch(mut v, t, s, "allow_hints", "Give nudges and hints", "Hints stay hidden until you open them")
+    switch(mut v, t, s, "allow_marks", "Highlight lines in your code", "")
+    switch(mut v, t, s, "allow_fixes", "Propose full fixes", "You see the changes first and decide")
+    switch(mut v, t, s, "fix_direct", "Put fixes straight into the editor", "Skips the review. Ctrl+Z undoes a fix.")
+}
+
+priv fn shortcuts(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, w: f32) {
+    title(mut v, t, "Shortcuts", "", w)
+    let all: [(str, str); 17] = [
+        ("Run", "Ctrl '"), ("Submit", "Ctrl Enter"), ("Problem list", "Ctrl P"), ("Settings", "Ctrl ,"), ("Next or previous problem", "Alt → or Alt ←"), ("Start or pause the timer", "Ctrl Shift T"),
+        ("Description, hints, submissions, notes", "Ctrl 1 to 4"), ("Fill the window with code", "Ctrl M"), ("Comment lines", "Ctrl /"), ("Move lines", "Alt ↑ or Alt ↓"), ("Copy lines down", "Ctrl D"),
+        ("Undo and redo", "Ctrl Z, Ctrl Shift Z"), ("Indent and outdent", "Tab, Shift Tab"), ("Word by word", "Ctrl ← or Ctrl →"), ("Bigger or smaller code", "Ctrl +, Ctrl −"), ("Tidy the code", "Ctrl Shift F"), ("Close what is open", "Esc"),
+    ]
+    let i: u64 = 0
+    for (name, keys) in all {
+        v.row("k$i", ui.Box { h: sanguine.paint.pt(34.0), align: .Center }) { mut v =>
+            sanguine.paint.text(mut v, "name", name, 13.5, sanguine.paint.SANS, t.ink)
+            sanguine.paint.gap(mut v)
+            let cap = v.style(ui.Style { bg: .Some(t.field), border: .Some(t.line), border_w: 1.0, radius: 6.0 })
+            v.row("cap", ui.Box { w: .Hug, h: sanguine.paint.pt(24.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0), style: cap }) { mut v => sanguine.paint.text(mut v, "keys", keys, 12.0, sanguine.paint.MEDIUM, t.mid) }
+        }
+        i += 1
+    }
+}
+
+priv fn about(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, w: f32) {
+    v.row("logo", ui.Box { align: .Center, gap: 12.0, h: sanguine.paint.pt(56.0) }) { mut v =>
+        sanguine.paint.icon(mut v, "sign", sanguine.icon.DROPLET, 34.0, t.blood)
+        v.col("name", ui.Box { gap: 2.0 }) { mut v =>
+            sanguine.paint.text(mut v, "title", "Sanguine", 20.0, sanguine.paint.BOLD, t.ink)
+            sanguine.paint.text(mut v, "version", "Version ${sanguine.VERSION}, written in Blood", 12.5, sanguine.paint.SANS, t.dim)
+        }
+    }
+    sanguine.statement.prose(mut v, t, "words", "A studio for solving the CSES problem set. It is not affiliated with CSES.\nProblem statements: CSES Problem Set, CC BY-NC-SA 4.0.\nFonts: Inter and JetBrains Mono, SIL Open Font License. Icons: Lucide, ISC License.", w, t.mid)
+    v.row("links", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 } }) { mut v => sanguine.paint.button(mut v, t, "cses", sanguine.icon.EXTERNAL_LINK, "cses.fi", .Soft, .Link("https://cses.fi/problemset/")) }
+}

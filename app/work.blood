@@ -1,0 +1,410 @@
+/// The workspace: the bar on top, the problem on the left, code and tests on the right.
+namespace sanguine.work
+
+priv fn card(t: sanguine.paint.Theme) -> ui.Style { ui.Style { bg: .Some(t.card), radius: 10.0, clip_children: true } }
+
+priv fn tab(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, key: str, sign: str, name: str, color: ui.Color, on: bool, badge: u64, move msg: sanguine.state.Msg) {
+    let look = v.style(ui.Style { hover_bg: .Some(t.hover), radius: 6.0 })
+    v.row(key, ui.Box { w: .Hug, h: sanguine.paint.pt(28.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0), style: look }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(name)
+        sanguine.paint.icon(mut v, "sign", sign, 15.0, if on { color } else { color.with_alpha(0.6) })
+        sanguine.paint.text(mut v, "name", name, 13.0, if on { sanguine.paint.BOLD } else { sanguine.paint.SANS }, if on { t.ink } else { t.mid })
+        if badge > 0 {
+            let dot = v.style(ui.Style { bg: .Some(t.blood), radius: 8.0 })
+            v.row("badge", ui.Box { w: sanguine.paint.pt(16.0), h: sanguine.paint.pt(16.0), align: .Center, justify: .Center, style: dot }) { mut v => sanguine.paint.text(mut v, "n", "$badge", 10.5, sanguine.paint.BOLD, sanguine.paint.rgb(0xffffff)) }
+        }
+    }
+}
+
+priv fn full_button(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, which: sanguine.state.Full) {
+    let on = s.full == which
+    sanguine.paint.tap(mut v, t, "full", if on { sanguine.icon.MINIMIZE } else { sanguine.icon.MAXIMIZE }, if on { "Back to the split view" } else { "Fill the window" }, t.dim, false, .Full(which))
+}
+
+priv fn strip(t: sanguine.paint.Theme) -> ui.Style { ui.Style { bg: .Some(t.strip), pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 } } }
+
+pub fn top(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State) {
+    v.row("top", ui.Box { h: sanguine.paint.pt(sanguine.state.TOP), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.row("left", ui.Box { h: .Fill, align: .Center, gap: 2.0 }) { mut v =>
+            sanguine.paint.icon(mut v, "logo", sanguine.icon.DROPLET, 20.0, t.blood)
+            v.spacer("a", sanguine.paint.pt(8.0), sanguine.paint.pt(1.0))
+            sanguine.paint.button(mut v, t, "problems", sanguine.icon.LIST, "Problems", .Quiet, .List(true))
+            sanguine.paint.tap(mut v, t, "previous", sanguine.icon.CHEVRON_LEFT, "Previous problem", t.mid, false, .Step(-1))
+            sanguine.paint.tap(mut v, t, "next", sanguine.icon.CHEVRON_RIGHT, "Next problem", t.mid, false, .Step(1))
+            sanguine.paint.tap(mut v, t, "random", sanguine.icon.SHUFFLE, "A random unsolved problem", t.mid, false, .Random)
+        }
+        v.row("middle", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            if s.busy() {
+                let look = v.style(ui.Style { bg: .Some(t.hover), radius: 6.0, fade_enter: true })
+                v.row("busy", ui.Box { w: sanguine.paint.pt(176.0), h: sanguine.paint.pt(30.0), align: .Center, justify: .Center, gap: 8.0, style: look }) { mut v =>
+                    sanguine.paint.icon(mut v, "sign", sanguine.icon.LOADER_CIRCLE, 14.0, t.blood)
+                    let words = match s.run { .Some(r) => step(r), .None => "" }
+                    sanguine.paint.text(mut v, "words", words, 13.0, sanguine.paint.MEDIUM, t.mid)
+                }
+            } else {
+                sanguine.paint.button(mut v, t, "run", sanguine.icon.PLAY, "Run", .Soft, .Run(false))
+                sanguine.paint.button(mut v, t, "submit", sanguine.icon.CLOUD_UPLOAD, "Submit", .Good, .Run(true))
+            }
+        }
+        v.row("right", ui.Box { h: .Fill, align: .Center, justify: .End, gap: 4.0 }) { mut v =>
+            clock(mut v, t, s)
+            sanguine.paint.tap(mut v, t, "light", if s.dark { sanguine.icon.SUN } else { sanguine.icon.MOON }, "Light or dark", t.mid, false, .Dark(!s.dark))
+            sanguine.paint.tap(mut v, t, "settings", sanguine.icon.SETTINGS, "Settings", t.mid, s.settings, .Settings(!s.settings))
+        }
+    }
+}
+
+/// How far a run has come, in a few words.
+pub fn step(r: sanguine.store.Run) -> str {
+    match r.state {
+        "queued" => "Waiting"
+        "compiling" => "Compiling"
+        "sending" => "Sending to CSES"
+        "running" => if r.total > 0 { "Test ${std.num.min<i64>(r.passed + 1, r.total)} of ${r.total}" } else { "Judging" }
+        _ => ""
+    }
+}
+
+priv fn clock(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State) {
+    let going = s.clock_from > 0
+    let left = s.clock_shown()
+    // The last tenth of a countdown is red, and so is its end until somebody looks.
+    let late = s.clock_down && (s.clock_rang || going && left * 10 <= s.clock_limit * 60)
+    let color = if late { sanguine.paint.rgb(0xffffff) } else if going { t.ink } else { t.mid }
+    let look = v.style(ui.Style { bg: if late { .Some(t.blood) } else if going || s.menu is .Timer { .Some(t.hover) } else { .None }, hover_bg: .Some(if late { t.blood } else { t.hover }), radius: 6.0 })
+    v.row("clock", ui.Box { w: .Hug, h: sanguine.paint.pt(30.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0), style: look }) { mut v =>
+        v.on_click(.Menu(.Timer))
+        v.describe_label("Timer")
+        sanguine.paint.icon(mut v, "sign", if s.clock_rang { sanguine.icon.BELL } else { sanguine.icon.TIMER }, 15.0, color)
+        if going || s.clock_had > 0 || s.clock_rang { sanguine.paint.text(mut v, "time", if s.clock_rang { "Time is up" } else { sanguine.paint.clock(left) }, 13.0, sanguine.paint.MONO, color) }
+    }
+}
+
+// The left card
+
+priv fn unread(s: view sanguine.state.State) -> u64 {
+    let n: u64 = 0
+    for h in s.helps { if h.state == "new" { n += 1 } }
+    n
+}
+
+pub fn left(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    let look = v.style(card(t))
+    let bar = v.style(strip(t))
+    let h = s.body_h()
+    v.col("left", ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), style: look }) { mut v =>
+        v.row("tabs", ui.Box { h: sanguine.paint.pt(sanguine.state.BAR), align: .Center, style: bar }) { mut v =>
+            tab(mut v, t, "statement", sanguine.icon.FILE_TEXT, "Description", t.blue, s.left is .Statement, 0, .Left(.Statement))
+            sanguine.paint.rule(mut v, "r1", t, 14.0)
+            tab(mut v, t, "help", sanguine.icon.LIGHTBULB, "Hints", t.amber, s.left is .Help, unread(s), .Left(.Help))
+            sanguine.paint.rule(mut v, "r2", t, 14.0)
+            tab(mut v, t, "submissions", sanguine.icon.HISTORY, "Submissions", t.blue, s.left is .Submissions, 0, .Left(.Submissions))
+            sanguine.paint.rule(mut v, "r3", t, 14.0)
+            tab(mut v, t, "notes", sanguine.icon.NOTEBOOK_PEN, "Notes", t.violet, s.left is .Notes, 0, .Left(.Notes))
+            sanguine.paint.gap(mut v)
+            full_button(mut v, t, s, .Left)
+        }
+        let enter = v.style(ui.Style { fade_enter: true, enter_dy: 6.0 })
+        let room = h - sanguine.state.BAR
+        let inner = w - 48.0
+        let id = s.id()
+        match s.left {
+            .Statement => v.col("statement$id", ui.Box { h: sanguine.paint.pt(room), style: enter }) { mut v =>
+                v.scroll("scroll", ui.Box { h: .Fill }) { mut v => statement(mut v, t, s, inner) }
+            }
+            .Help => v.col("help$id", ui.Box { h: sanguine.paint.pt(room), style: enter }) { mut v =>
+                v.scroll("scroll", ui.Box { h: .Fill }) { mut v => sanguine.help.page(mut v, t, s, inner) }
+            }
+            .Submissions => v.col("submissions$id-${match s.submission { .Some(r) => r.id, .None => 0 }}", ui.Box { h: sanguine.paint.pt(room), style: enter }) { mut v =>
+                v.scroll("scroll", ui.Box { h: .Fill }) { mut v => submissions(mut v, t, s, inner) }
+            }
+            .Notes => v.col("notes$id", ui.Box { h: sanguine.paint.pt(room), pad: ui.Insets.xy(12.0, 8.0), style: enter }) { mut v =>
+                sanguine.board.area(mut v, t, s, "note", .Note, w - 24.0, room - 16.0, [], "Write down what you learned. Agents can read this too.")
+            }
+        }
+    }
+}
+
+priv fn statement(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    let .Some(p) = s.problem else {
+        v.col("none", ui.Box { pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+            sanguine.paint.text(mut v, "a", "Pick a problem to start", 20.0, sanguine.paint.BOLD, t.ink)
+            sanguine.paint.button(mut v, t, "b", sanguine.icon.LIST, "Open the problem list", .Strong, .List(true))
+        }
+        return
+    }
+    let status: i64 = 0
+    let starred = false
+    for e in s.entries { if e.id == p.id { status = e.status; starred = e.starred } }
+    v.col("page", ui.Box { pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 32.0 }, gap: 10.0 }) { mut v =>
+        v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            sanguine.paint.text(mut v, "name", p.title, 22.0, sanguine.paint.BOLD, t.ink)
+            sanguine.paint.gap(mut v)
+            if status >= 2 { sanguine.paint.pill(mut v, t, "solved", sanguine.icon.CIRCLE_CHECK, if status == 3 { "Accepted" } else { "Passes here" }, t.green) }
+            else if status == 1 { sanguine.paint.pill(mut v, t, "tried", sanguine.icon.CIRCLE_DOT, "Tried", t.amber) }
+            sanguine.paint.tap(mut v, t, "star", sanguine.icon.STAR, "Star", if starred { t.amber } else { t.dim }, starred, .Star(p.id))
+        }
+        v.row("facts", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+            sanguine.paint.pill(mut v, t, "section", "", p.section, t.blood)
+            sanguine.paint.pill(mut v, t, "time", sanguine.icon.CLOCK, "${p.time_ms / 1000}.${p.time_ms % 1000 / 100} s", t.mid)
+            sanguine.paint.pill(mut v, t, "memory", sanguine.icon.MEMORY_STICK, "${p.memory_mb} MB", t.mid)
+            if p.tried_by > 0 { sanguine.paint.pill(mut v, t, "rate", sanguine.icon.PERCENT, "${p.solved_by * 100 / p.tried_by}% solve it", t.mid) }
+        }
+        sanguine.statement.page(mut v, t, s.blocks, s.image, s.image_size, w)
+        v.spacer("foot", .Fill, sanguine.paint.pt(10.0))
+        sanguine.paint.across(mut v, "line", t)
+        v.row("source", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            sanguine.paint.text(mut v, "a", "${p.solved_by} people solved this. CSES Problem Set, CC BY-NC-SA 4.0", 12.0, sanguine.paint.SANS, t.dim)
+            sanguine.paint.gap(mut v)
+            sanguine.paint.tap(mut v, t, "open", sanguine.icon.EXTERNAL_LINK, "Open on CSES", t.dim, false, .Link("https://cses.fi/problemset/task/${p.id}"))
+        }
+    }
+}
+
+priv fn fact(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, key: str, sign: str, name: str, value: str) {
+    let look = v.style(ui.Style { bg: .Some(t.field), radius: 8.0 })
+    v.col(key, ui.Box { pad: ui.Insets.all(12.0), gap: 6.0, style: look }) { mut v =>
+        v.row("name", ui.Box { w: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+            sanguine.paint.icon(mut v, "sign", sign, 13.0, t.dim)
+            sanguine.paint.text(mut v, "words", name, 12.0, sanguine.paint.SANS, t.mid)
+        }
+        sanguine.paint.text(mut v, "value", value, 18.0, sanguine.paint.BOLD, t.ink)
+    }
+}
+
+/// Where a run was judged, said plainly, since only CSES has the real tests.
+priv fn judged(r: sanguine.store.Run) -> str { if r.remote { "Judged by CSES" } else { "Judged here on ${r.total} saved ${if r.total == 1 { "test" } else { "tests" }}" } }
+
+priv fn outcome(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, r: sanguine.store.Run, w: f32) {
+    let color = sanguine.paint.verdict_color(t, r.verdict)
+    let enter = v.style(ui.Style { fade_enter: true, enter_dy: 8.0 })
+    v.col("outcome${r.id}", ui.Box { w: sanguine.paint.pt(w), gap: 12.0, style: enter }) { mut v =>
+        v.row("verdict", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            let size = v.spring("grow", 22.0, motion.POP)
+            sanguine.paint.text(mut v, "words", sanguine.paint.verdict(r.verdict), size, sanguine.paint.BOLD, color)
+            if r.total > 0 && r.verdict != "CE" { sanguine.paint.text(mut v, "tests", "${r.passed} / ${r.total} tests", 13.0, sanguine.paint.SANS, t.dim) }
+            sanguine.paint.gap(mut v)
+            sanguine.paint.text(mut v, "when", sanguine.paint.ago(s.now, r.at), 12.0, sanguine.paint.SANS, t.dim)
+        }
+        if r.verdict != "CE" && r.verdict != "FAIL" {
+            v.row("facts", ui.Box { gap: 10.0 }) { mut v =>
+                fact(mut v, t, "time", sanguine.icon.CLOCK, "Slowest test", "${r.time_ms} ms")
+                fact(mut v, t, "memory", sanguine.icon.MEMORY_STICK, "Memory", if r.memory_kb > 0 { sanguine.paint.memory(r.memory_kb) } else { "not told" })
+            }
+        }
+        sanguine.paint.text(mut v, "where", judged(r), 12.5, sanguine.paint.SANS, t.dim)
+        if r.message != "" { sanguine.board.still(mut v, t, "message", r.message, "", 12.5, w, 30) }
+    }
+}
+
+priv fn submissions(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    v.col("page", ui.Box { pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 32.0 }, gap: 14.0 }) { mut v =>
+        if s.submission is .Some(r) {
+            v.row("back", ui.Box { align: .Center }) { mut v =>
+                sanguine.paint.button(mut v, t, "all", sanguine.icon.CHEVRON_LEFT, "All submissions", .Quiet, .Submission(0))
+                sanguine.paint.gap(mut v)
+                if r.remote && r.remote_id > 0 { sanguine.paint.button(mut v, t, "cses", sanguine.icon.EXTERNAL_LINK, "On CSES", .Quiet, .Link("https://cses.fi/problemset/result/${r.remote_id}/")) }
+            }
+            outcome(mut v, t, s, r, w)
+            v.row("code", ui.Box { align: .Center }) { mut v =>
+                sanguine.paint.text(mut v, "lang", sanguine.lang.of(r.lang).name, 13.0, sanguine.paint.MEDIUM, t.mid)
+                sanguine.paint.gap(mut v)
+                sanguine.paint.button(mut v, t, "copy", sanguine.icon.COPY, "Copy", .Quiet, .CopyText(r.code.clone(), "Copied"))
+                sanguine.paint.button(mut v, t, "take", sanguine.icon.UNDO_2, "Use in editor", .Soft, .TakeCode)
+            }
+            sanguine.board.still(mut v, t, "text", r.code, sanguine.lang.of(r.lang).grammar, 13.0, w, 400)
+            return
+        }
+        if s.run is .Some(r) { if r.submit && r.state != "done" {
+            v.col("going", ui.Box { gap: 10.0 }) { mut v =>
+                sanguine.paint.text(mut v, "words", step(r), 20.0, sanguine.paint.BOLD, t.ink)
+                let part = if r.total > 0 { r.passed.to_f32() / r.total.to_f32() } else { 0.05 }
+                progress(mut v, t, "bar", part, w, t.blood)
+            }
+        } else if r.submit { outcome(mut v, t, s, r, w) } }
+        if s.submissions.len() == 0 {
+            sanguine.paint.text(mut v, "none", "Nothing submitted yet", 15.0, sanguine.paint.BOLD, t.ink)
+            sanguine.statement.prose(mut v, t, "how", if s.has("remote") && s.account != "" { "Submit sends your code to CSES and shows its verdict here." } else { "Submit runs your code on the saved tests. Sign in to CSES in Settings to be judged on all of its tests." }, w, t.mid)
+        }
+        v.col("rows", ui.Box {}) { mut v =>
+            let look = v.style(ui.Style { hover_bg: .Some(t.hover), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
+            for r in s.submissions {
+                v.row("s${r.id}", ui.Box { h: sanguine.paint.pt(46.0), align: .Center, gap: 10.0, style: look }) { mut v =>
+                    v.on_click(.Submission(r.id))
+                    v.col("what", ui.Box { w: sanguine.paint.pt(190.0), gap: 2.0 }) { mut v =>
+                        sanguine.paint.text(mut v, "verdict", if r.state == "done" { sanguine.paint.verdict(r.verdict) } else { step(r) }, 13.5, sanguine.paint.MEDIUM, sanguine.paint.verdict_color(t, r.verdict))
+                        sanguine.paint.text(mut v, "when", sanguine.paint.ago(s.now, r.at), 11.5, sanguine.paint.SANS, t.dim)
+                    }
+                    sanguine.paint.pill(mut v, t, "lang", "", sanguine.lang.of(r.lang).name, t.mid)
+                    sanguine.paint.gap(mut v)
+                    sanguine.paint.text(mut v, "time", "${r.time_ms} ms", 12.5, sanguine.paint.SANS, t.mid)
+                    sanguine.paint.text(mut v, "where", if r.remote { "CSES" } else { "here" }, 12.5, sanguine.paint.SANS, t.dim)
+                }
+            }
+        }
+    }
+}
+
+pub fn progress<M>(mut v: ui.View<M>, t: sanguine.paint.Theme, key: str, part: f32, w: f32, color: ui.Color) {
+    let track = v.style(ui.Style { bg: .Some(t.field), radius: 3.0 })
+    let fill = v.style(ui.Style { bg: .Some(color), radius: 3.0 })
+    v.stack(key, ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(6.0), style: track }) { mut v =>
+        let x = v.spring("part", std.num.max<f32>(part, 0.0) * w, motion.GLIDE)
+        if x > 1.0 { v.rect("fill", ui.Box { w: sanguine.paint.pt(x), h: sanguine.paint.pt(6.0), style: fill }) }
+    }
+}
+
+// The code card
+
+pub fn code(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32, h: f32) {
+    let look = v.style(card(t))
+    let bar = v.style(strip(t))
+    v.col("code", ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), style: look }) { mut v =>
+        v.row("tabs", ui.Box { h: sanguine.paint.pt(sanguine.state.BAR), align: .Center, style: bar }) { mut v =>
+            tab(mut v, t, "code", sanguine.icon.CODE_XML, "Code", t.green, true, 0, .Nothing)
+            sanguine.paint.gap(mut v)
+            if s.marks.len() > 0 {
+                let n = s.marks.len()
+                sanguine.paint.button(mut v, t, "marks", sanguine.icon.X, if n == 1 { "Clear highlight" } else { "Clear $n highlights" }, .Quiet, .ClearMarks)
+            }
+            full_button(mut v, t, s, .Code)
+        }
+        v.row("tools", ui.Box { h: sanguine.paint.pt(34.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let pick = v.style(ui.Style { hover_bg: .Some(t.hover), bg: if s.menu is .Lang { .Some(t.hover) } else { .None }, radius: 5.0 })
+            v.row("lang", ui.Box { w: .Hug, h: sanguine.paint.pt(26.0), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0), style: pick }) { mut v =>
+                v.on_click(.Menu(.Lang))
+                v.describe_label("Language")
+                sanguine.paint.text(mut v, "name", sanguine.lang.of(s.lang).name, 13.0, sanguine.paint.SANS, t.mid)
+                sanguine.paint.icon(mut v, "sign", sanguine.icon.CHEVRON_DOWN, 13.0, t.dim)
+            }
+            sanguine.paint.gap(mut v)
+            sanguine.paint.tap(mut v, t, "tidy", sanguine.icon.ALIGN_LEFT, "Tidy", t.dim, false, .Tidy)
+            sanguine.paint.tap(mut v, t, "reset", sanguine.icon.ROTATE_CCW, "Start over", t.dim, false, .Reset)
+        }
+        sanguine.paint.across(mut v, "line", t)
+        let marks: Vec<(u64, u64, str)> = []
+        for m in s.marks {
+            let at = s.mark_line(m)
+            marks.push((at, std.num.min<u64>(at + (m.end_line - m.line).to_u64(), s.code.lines.len() - 1), m.message.clone()))
+        }
+        sanguine.board.area(mut v, t, s, "area", .Code, w, std.num.max<f32>(h - sanguine.state.BAR - 35.0 - 26.0, 10.0), marks, "")
+        v.row("status", ui.Box { h: sanguine.paint.pt(26.0), align: .Center, gap: 5.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            let kept = s.kept == s.code.rev
+            sanguine.paint.icon(mut v, "sign", if kept { sanguine.icon.CHECK } else { sanguine.icon.CIRCLE_DOT }, 11.0, t.dim)
+            sanguine.paint.text(mut v, "saved", if kept { "Saved" } else { "Saving" }, 11.5, sanguine.paint.SANS, t.dim)
+            sanguine.paint.gap(mut v)
+            let c = s.code.caret
+            sanguine.paint.text(mut v, "at", "Ln ${c.line + 1}, Col ${sanguine.editor.cells(s.code.lines[c.line], 0, c.col) + 1}", 11.5, sanguine.paint.SANS, t.dim)
+        }
+    }
+}
+
+// The card with test cases and results
+
+priv fn chip(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, key: str, name: str, on: bool, dot: Option<ui.Color>, move msg: sanguine.state.Msg) {
+    let look = v.style(ui.Style { bg: if on { .Some(t.hover) } else { .None }, hover_bg: .Some(t.hover), radius: 7.0 })
+    v.row(key, ui.Box { w: .Hug, h: sanguine.paint.pt(28.0), align: .Center, gap: 7.0, pad: ui.Insets.xy(12.0, 0.0), style: look }) { mut v =>
+        v.on_click(move msg)
+        if dot is .Some(c) { let d = v.style(ui.Style { bg: .Some(c), radius: 3.0 }); v.rect("dot", ui.Box { w: sanguine.paint.pt(6.0), h: sanguine.paint.pt(6.0), style: d }) }
+        sanguine.paint.text(mut v, "name", name, 13.0, sanguine.paint.MEDIUM, if on { t.ink } else { t.mid })
+    }
+}
+
+pub fn low(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32, h: f32) {
+    let look = v.style(card(t))
+    let bar = v.style(strip(t))
+    v.col("low", ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), style: look }) { mut v =>
+        v.row("tabs", ui.Box { h: sanguine.paint.pt(sanguine.state.BAR), align: .Center, style: bar }) { mut v =>
+            tab(mut v, t, "cases", sanguine.icon.SQUARE_CHECK, "Testcase", t.green, s.low == 0, 0, .Low(0))
+            sanguine.paint.rule(mut v, "r1", t, 14.0)
+            tab(mut v, t, "result", sanguine.icon.TERMINAL, "Test Result", t.green, s.low == 1, 0, .Low(1))
+            sanguine.paint.gap(mut v)
+            full_button(mut v, t, s, .Low)
+            sanguine.paint.tap(mut v, t, "fold", if s.low_open { sanguine.icon.CHEVRON_DOWN } else { sanguine.icon.CHEVRON_RIGHT }, "Fold", t.dim, false, .LowOpen)
+        }
+        let room = h - sanguine.state.BAR
+        if room < 40.0 { return }
+        let enter = v.style(ui.Style { fade_enter: true, enter_dy: 6.0 })
+        v.col("page${s.low}-${s.id()}", ui.Box { h: sanguine.paint.pt(room), style: enter }) { mut v =>
+            if s.low == 0 { cases(mut v, t, s, w, room) } else { v.scroll("scroll", ui.Box { h: .Fill }) { mut v => result(mut v, t, s, w - 32.0) } }
+        }
+    }
+}
+
+priv fn cases(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32, h: f32) {
+    v.col("cases", ui.Box { pad: ui.Insets.xy(16.0, 10.0), gap: 8.0 }) { mut v =>
+        if s.cases.len() == 0 {
+            sanguine.statement.prose(mut v, t, "none", "This problem talks to a judge while it runs, so there is nothing to test it with here. Submit it to CSES instead.", w - 32.0, t.mid)
+            return
+        }
+        v.row("chips", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            for i in 0..s.cases.len() { chip(mut v, t, "c$i", "Case ${i + 1}", i == s.case, .None, .Case(i)) }
+            sanguine.paint.tap(mut v, t, "add", sanguine.icon.PLUS, "Add a case like this one", t.mid, false, .AddCase)
+            sanguine.paint.gap(mut v)
+            if s.cases[s.case].custom { sanguine.paint.tap(mut v, t, "drop", sanguine.icon.TRASH_2, "Remove this case", t.dim, false, .DropCase(s.cases[s.case].id)) }
+            else { sanguine.paint.text(mut v, "fixed", "From the statement", 12.0, sanguine.paint.SANS, t.dim) }
+        }
+        let each = (w - 32.0 - 12.0) / 2.0
+        let tall = std.num.max<f32>(h - 28.0 - 20.0 - 8.0 - 22.0, 40.0)
+        let field = v.style(ui.Style { bg: .Some(t.field), radius: 8.0, clip_children: true })
+        v.row("boxes", ui.Box { gap: 12.0 }) { mut v =>
+            v.col("in", ui.Box { w: sanguine.paint.pt(each), gap: 6.0 }) { mut v =>
+                sanguine.paint.text(mut v, "name", "Input", 12.0, sanguine.paint.MEDIUM, t.dim)
+                v.col("field", ui.Box { w: sanguine.paint.pt(each), h: sanguine.paint.pt(tall), style: field }) { mut v => sanguine.board.area(mut v, t, s, "area", .Input, each, tall, [], "") }
+            }
+            v.col("out", ui.Box { w: sanguine.paint.pt(each), gap: 6.0 }) { mut v =>
+                sanguine.paint.text(mut v, "name", "Expected output", 12.0, sanguine.paint.MEDIUM, t.dim)
+                v.col("field", ui.Box { w: sanguine.paint.pt(each), h: sanguine.paint.pt(tall), style: field }) { mut v => sanguine.board.area(mut v, t, s, "area", .Output, each, tall, [], "Empty only shows what your code prints") }
+            }
+        }
+    }
+}
+
+priv fn shown_text(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, key: str, name: str, text: str, w: f32) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        sanguine.paint.text(mut v, "name", name, 12.0, sanguine.paint.MEDIUM, t.dim)
+        sanguine.board.still(mut v, t, "text", std.text.trim_end(text), "", 13.0, w, 60)
+    }
+}
+
+priv fn result(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    v.col("result", ui.Box { pad: ui.Insets.xy(16.0, 12.0), gap: 12.0 }) { mut v =>
+        let .Some(r) = s.run else {
+            v.row("none", ui.Box { h: sanguine.paint.pt(60.0), align: .Center, justify: .Center }) { mut v => sanguine.paint.text(mut v, "words", "Run your code to see what it does", 13.5, sanguine.paint.SANS, t.dim) }
+            return
+        }
+        if r.state != "done" && s.run_cases.len() == 0 {
+            sanguine.paint.text(mut v, "going", step(r), 17.0, sanguine.paint.BOLD, t.mid)
+            progress(mut v, t, "bar", if r.state == "running" { 0.6 } else { 0.25 }, std.num.min<f32>(w, 320.0), t.blood)
+            return
+        }
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            sanguine.paint.text(mut v, "verdict", if r.state == "done" { sanguine.paint.verdict(r.verdict) } else { step(r) }, 18.0, sanguine.paint.BOLD, sanguine.paint.verdict_color(t, r.verdict))
+            if r.verdict != "CE" && r.verdict != "FAIL" { sanguine.paint.text(mut v, "facts", "${r.time_ms} ms, ${sanguine.paint.memory(r.memory_kb)}", 13.0, sanguine.paint.SANS, t.dim) }
+        }
+        if r.message != "" { sanguine.board.still(mut v, t, "message", r.message, "", 12.5, w, 60) }
+        if r.verdict == "ALT" { sanguine.statement.prose(mut v, t, "alt", "This problem accepts more than one answer and yours is not the one in the example. Check it yourself, or submit it to CSES.", w, t.mid) }
+        if s.run_cases.len() > 0 {
+            v.row("chips", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                for i in 0..s.run_cases.len() { chip(mut v, t, "c$i", "Case ${i + 1}", i == s.result, .Some(sanguine.paint.verdict_color(t, s.run_cases[i].verdict)), .Result(i)) }
+            }
+            let c: view sanguine.store.RunCase = s.run_cases[std.num.min<u64>(s.result, s.run_cases.len() - 1)]
+            let enter = v.style(ui.Style { fade_enter: true })
+            v.col("case${c.no}", ui.Box { gap: 12.0, style: enter }) { mut v =>
+                shown_text(mut v, t, "input", "Input", c.input, w)
+                if c.stderr != "" { shown_text(mut v, t, "errors", "Errors", c.stderr, w) }
+                if c.expected != "" && w > 420.0 {
+                    let each = (w - 12.0) / 2.0
+                    v.row("both", ui.Box { gap: 12.0 }) { mut v =>
+                        v.col("a", ui.Box { w: sanguine.paint.pt(each) }) { mut v => shown_text(mut v, t, "output", "Output", c.output, each) }
+                        v.col("b", ui.Box { w: sanguine.paint.pt(each) }) { mut v => shown_text(mut v, t, "expected", "Expected", c.expected, each) }
+                    }
+                } else {
+                    shown_text(mut v, t, "output", "Output", c.output, w)
+                    if c.expected != "" { shown_text(mut v, t, "expected", "Expected", c.expected, w) }
+                }
+            }
+        }
+    }
+}

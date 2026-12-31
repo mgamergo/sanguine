@@ -1,0 +1,4 @@
+# Sourced by the other scripts.
+export PATH="$HOME/.blood/toolchains/v0.0.28:$PATH"
+export BLOOD_CC="$PWD/vendor/wgpu/bin/clang"
+export BLOOD_CPU="${BLOOD_CPU:-generic}"
