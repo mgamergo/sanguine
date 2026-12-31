@@ -12,7 +12,7 @@ done
 
 if [ ! -x "$HOME/.blood/toolchains/v$blood_version/blood" ]; then
     blood="$(command -v blood || echo "$HOME/.blood/bin/blood")"
-    [ -x "$blood" ] || { echo "Install Blood first: https://github.com/anomalyco/blood#install"; exit 1; }
+    [ -x "$blood" ] || { echo "Install Blood first: https://blood-lang.org"; exit 1; }
     "$blood" toolchain install "$blood_version"
 fi
 
