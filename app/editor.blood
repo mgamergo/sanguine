@@ -462,6 +462,13 @@ pub fn Editor.comment(mut e: Editor, mark: str) {
     if from == to { e.caret = Pos { line, col: e.lines[line].len() }; e.anchor = e.caret }
 }
 
+/// The same place a line up or down. A selection of whole lines ends on the line after them, which may not be there.
+priv fn Editor.beside(e: Editor, p: Pos, up: bool) -> Pos {
+    if up { return Pos { line: p.line - 1, col: p.col } }
+    if p.line + 1 < e.lines.len() { return Pos { line: p.line + 1, col: p.col } }
+    Pos { line: p.line, col: e.lines[p.line].len() }
+}
+
 pub fn Editor.shift_lines(mut e: Editor, up: bool) {
     let (from, to) = e.span()
     if up && from == 0 || !up && to + 1 >= e.lines.len() { return }
@@ -474,8 +481,8 @@ pub fn Editor.shift_lines(mut e: Editor, up: bool) {
     let caret = e.caret
     let anchor = e.anchor
     e.relines(a, b, fresh)
-    e.caret = Pos { line: if up { caret.line - 1 } else { caret.line + 1 }, col: caret.col }
-    e.anchor = Pos { line: if up { anchor.line - 1 } else { anchor.line + 1 }, col: anchor.col }
+    e.caret = e.beside(caret, up)
+    e.anchor = e.beside(anchor, up)
 }
 
 /// Copies the lines below themselves.

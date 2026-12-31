@@ -76,7 +76,6 @@ pub fn ready() -> sanguine.sql.Database needs { sanguine.native.Sys, std.sys.Env
     // A new version may read the bundled pages better, but a set the person synced since is newer than ours.
     let by = sanguine.store.get(mut db, "set_by", "") catch { _ => "" }
     if by != VERSION && !std.text.starts_with(date, "@") {
-        say(mut db, "set_by", VERSION)
         let _ = sanguine.cses.unpack(mut db, "${share()}/problems.zst") catch { _ => 0 }
     }
     move db

@@ -159,7 +159,7 @@ pub fn segments<M: std.Clone + std.Storable>(mut v: ui.View<M>, t: Theme, key: s
 pub fn verdict(v: str) -> str {
     match v {
         "AC" => "Accepted", "WA" => "Wrong Answer", "TLE" => "Time Limit Exceeded", "MLE" => "Memory Limit Exceeded", "OLE" => "Output Limit Exceeded", "RE" => "Runtime Error", "CE" => "Compile Error"
-        "RAN" => "Finished", "ALT" => "Differs From Example", "FAIL" => "Not Submitted"
+        "RAN" => "Finished", "ALT" => "Differs From Example", "FAIL" => "Not Finished"
         _ => v.clone()
     }
 }

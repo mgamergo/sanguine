@@ -36,8 +36,8 @@ static void cap(int what, rlim_t soft, rlim_t hard) {
 }
 
 // `spec` is NUL-separated: directory, stdin path, stdout path, stderr path, then the argv.
-// `data_mb` caps private memory, where 0 leaves it alone. `out` gets ending, code, cpu ms, wall ms and peak KB.
-int64_t sg_run(const uint8_t *spec, size_t spec_len, uint64_t limit_ms, uint64_t data_mb, uint64_t *out, size_t out_len) {
+// `data_mb` caps private memory and `rss_mb` stops a program that has more than that in use. 0 leaves either alone. `out` gets ending, code, cpu ms, wall ms and peak KB.
+int64_t sg_run(const uint8_t *spec, size_t spec_len, uint64_t limit_ms, uint64_t data_mb, uint64_t rss_mb, uint64_t *out, size_t out_len) {
     if (out_len < 5) return -1;
     char *copy = malloc(spec_len + 1);
     if (!copy) return -1;
@@ -94,17 +94,29 @@ int64_t sg_run(const uint8_t *spec, size_t spec_len, uint64_t limit_ms, uint64_t
     clockid_t clock;
     bool has_clock = clock_getcpuclockid(pid, &clock) == 0;
     useconds_t nap = 200;
+    char statm[32];
+    snprintf(statm, sizeof statm, "/proc/%d/statm", (int)pid);
+    int memory = rss_mb ? open(statm, O_RDONLY | O_CLOEXEC) : -1;
+    uint64_t most = (rss_mb + 8u) * 1024u * 1024u / (uint64_t)sysconf(_SC_PAGESIZE);
     for (;;) {
         pid_t done = wait4(pid, &status, WNOHANG, &use);
         if (done == pid) break;
-        if (done < 0 && errno != EINTR) return -1;
+        if (done < 0 && errno != EINTR) { if (memory >= 0) close(memory); return -1; }
         struct timespec cpu;
         bool spent = has_clock && clock_gettime(clock, &cpu) == 0
             && (uint64_t)cpu.tv_sec * 1000u + (uint64_t)cpu.tv_nsec / 1000000u > limit_ms;
         if (!late && (spent || now_ms() - began > wall_limit)) { late = true; kill(-pid, SIGKILL); }
+        char text[128];
+        ssize_t n = memory >= 0 ? pread(memory, text, sizeof text - 1, 0) : 0;
+        if (n > 0) {
+            text[n] = 0;
+            unsigned long long all = 0, held = 0;
+            if (sscanf(text, "%llu %llu", &all, &held) == 2 && held > most) kill(-pid, SIGKILL);
+        }
         usleep(nap);
         if (nap < 2000) nap += 100;
     }
+    if (memory >= 0) close(memory);
     kill(-pid, SIGKILL);
     uint64_t cpu = (uint64_t)(use.ru_utime.tv_sec + use.ru_stime.tv_sec) * 1000u
         + (uint64_t)(use.ru_utime.tv_usec + use.ru_stime.tv_usec) / 1000u;

@@ -18,7 +18,7 @@ priv const TOOLS: str = """
 {"name":"give_nudge","title":"Give a nudge","description":"The smallest help: one question or observation that makes the person look in the right place. Do not name the algorithm.","inputSchema":{"type":"object","properties":{"text":{"type":"string"},"line":{"type":"integer","description":"A line this is about."},"problem":{"type":"string"}},"required":["text"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
 {"name":"give_hint","title":"Give a hint","description":"Names the idea or the next step. No solution code. `backticks` show as code.","inputSchema":{"type":"object","properties":{"title":{"type":"string","description":"A few words."},"text":{"type":"string"},"line":{"type":"integer"},"problem":{"type":"string"}},"required":["title","text"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
 {"name":"propose_fix","title":"Propose a full fix","description":"The complete corrected file. The person sees a diff against their code and accepts or rejects it. Only when they ask for it.","inputSchema":{"type":"object","properties":{"code":{"type":"string","description":"The whole file, not a part of it."},"explanation":{"type":"string","description":"What was wrong and why this is right."},"problem":{"type":"string"},"language":{"type":"string"}},"required":["code","explanation"]},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
-{"name":"check_code","title":"Try code","description":"Compiles and runs code against the saved tests without touching the person's code or history. Without code it runs what they have now.","inputSchema":{"type":"object","properties":{"code":{"type":"string"},"language":{"type":"string"},"problem":{"type":"string"}}},"annotations":{"readOnlyHint":true,"openWorldHint":false}}]
+{"name":"check_code","title":"Try code","description":"Compiles and runs code on this computer, with the person's own permissions, against the saved tests. Their code and history stay as they are. Without code it runs what they have now.","inputSchema":{"type":"object","properties":{"code":{"type":"string"},"language":{"type":"string"},"problem":{"type":"string"}}},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true}}]
 """
 
 priv fn text_of(v: std.json.Value, name: str) -> str { sanguine.cses.text_of(v, name) }
@@ -192,11 +192,10 @@ priv fn tool(mut s: Server, name: str, args: std.json.Value) -> str needs { std.
             let lang = language(mut s, args, p.id)?
             let code = text_of(args, "code")
             if code == "" { code = code_now(mut s, p.id, lang)? }
-            let id = sanguine.store.new_run(mut s.db, p.id, lang, code, false, false)?
+            let id = sanguine.store.new_run(mut s.db, p.id, lang, code, false, false, true)?
+            defer sanguine.store.drop_run(mut s.db, id) catch { _ => () }
             sanguine.judge.run(mut s.db, id, true)?
-            let out = match sanguine.store.run(mut s.db, id)? { .Some(r) => run_told(mut s, r)?, .None => "" }
-            sanguine.store.drop_run(mut s.db, id)?
-            out
+            match sanguine.store.run(mut s.db, id)? { .Some(r) => run_told(mut s, r)?, .None => "" }
         }
         _ => fail No { why: "There is no tool called $name." }
     }
@@ -219,7 +218,8 @@ priv fn answer(mut s: Server, line: str) -> str needs { std.sys.Env, std.sys.Fs,
             sanguine.store.set(mut s.db, "agent", "${s.agent}@${sanguine.store.now()}") catch { _ => () }
             sanguine.store.bump(mut s.db) catch { _ => () }
             let version = text_of(params, "protocolVersion")
-            "{\"protocolVersion\":${std.json.encode(if version == "" { "2025-06-18" } else { version })},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sanguine\",\"title\":\"Sanguine\",\"version\":\"${sanguine.VERSION}\"},\"instructions\":${std.json.encode(GUIDE)}}"
+            if !(version == "2024-11-05" || version == "2025-03-26" || version == "2025-11-25") { version = "2025-06-18" }
+            "{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sanguine\",\"title\":\"Sanguine\",\"version\":\"${sanguine.VERSION}\"},\"instructions\":${std.json.encode(GUIDE)}}"
         }
         "ping" => "{}"
         "tools/list" => "{\"tools\":${std.text.replace(TOOLS, "\n", "")}}"

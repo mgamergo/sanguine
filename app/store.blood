@@ -245,8 +245,8 @@ pub fn set_note(mut db: sanguine.sql.Database, id: i64, body: str) needs { sangu
     let _ = db.run("INSERT INTO note(problem_id, body, updated_at) VALUES(?, ?, ?) ON CONFLICT(problem_id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at", [n(id), t(body), n(now())])?
 }
 
-pub fn new_run(mut db: sanguine.sql.Database, problem: i64, lang: str, code: str, submit: bool, remote: bool) -> i64 needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
-    let _ = db.run("INSERT INTO run(problem_id, lang, code, submit, remote, created_at) VALUES(?, ?, ?, ?, ?, ?)", [n(problem), t(lang), t(code), n(if submit { 1 } else { 0 }), n(if remote { 1 } else { 0 }), n(now())])?
+pub fn new_run(mut db: sanguine.sql.Database, problem: i64, lang: str, code: str, submit: bool, remote: bool, trial: bool = false) -> i64 needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    let _ = db.run("INSERT INTO run(problem_id, lang, code, submit, remote, created_at) VALUES(?, ?, ?, ?, ?, ?)", [n(problem), t(lang), t(code), n(if trial { 2 } else if submit { 1 } else { 0 }), n(if remote { 1 } else { 0 }), n(now())])?
     db.last_id()
 }
 
@@ -255,7 +255,7 @@ priv const RUN: str = "SELECT id, problem_id, lang, code, submit, remote, remote
 priv fn runs_of(r: sanguine.sql.Rows) -> Vec<Run> {
     let out: Vec<Run> = []
     for i in 0..r.len() {
-        out.push(Run { id: int_at(r, i, 0), problem: int_at(r, i, 1), lang: text_at(r, i, 2), code: text_at(r, i, 3), submit: int_at(r, i, 4) != 0, remote: int_at(r, i, 5) != 0, remote_id: int_at(r, i, 6), state: text_at(r, i, 7), verdict: text_at(r, i, 8), message: text_at(r, i, 9), time_ms: int_at(r, i, 10), memory_kb: int_at(r, i, 11), passed: int_at(r, i, 12), total: int_at(r, i, 13), at: int_at(r, i, 14) })
+        out.push(Run { id: int_at(r, i, 0), problem: int_at(r, i, 1), lang: text_at(r, i, 2), code: text_at(r, i, 3), submit: int_at(r, i, 4) == 1, remote: int_at(r, i, 5) != 0, remote_id: int_at(r, i, 6), state: text_at(r, i, 7), verdict: text_at(r, i, 8), message: text_at(r, i, 9), time_ms: int_at(r, i, 10), memory_kb: int_at(r, i, 11), passed: int_at(r, i, 12), total: int_at(r, i, 13), at: int_at(r, i, 14) })
     }
     out
 }
@@ -268,11 +268,16 @@ pub fn submissions(mut db: sanguine.sql.Database, problem: i64) -> Vec<Run> need
     runs_of(db.run("$RUN WHERE problem_id = ? AND submit = 1 ORDER BY id DESC LIMIT 100", [n(problem)])?)
 }
 pub fn last_run(mut db: sanguine.sql.Database, problem: i64) -> Option<Run> needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
-    let all = runs_of(db.run("$RUN WHERE problem_id = ? ORDER BY id DESC LIMIT 1", [n(problem)])?)
+    let all = runs_of(db.run("$RUN WHERE problem_id = ? AND submit < 2 ORDER BY id DESC LIMIT 1", [n(problem)])?)
     (try all.pop()).ok()
 }
 pub fn save_run(mut db: sanguine.sql.Database, r: Run) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
     let _ = db.run("UPDATE run SET remote_id = ?, state = ?, verdict = ?, message = ?, time_ms = ?, memory_kb = ?, passed = ?, total = ? WHERE id = ?", [n(r.remote_id), t(r.state), t(r.verdict), t(r.message), n(r.time_ms), n(r.memory_kb), n(r.passed), n(r.total), n(r.id)])?
+}
+
+/// Ends the runs that a crash or a restart left open. One that is still going writes over this when it is done.
+pub fn end_runs(mut db: sanguine.sql.Database) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    let _ = db.run("UPDATE run SET state = 'done', verdict = 'FAIL', message = 'This stopped before it was finished.' WHERE state <> 'done' AND submit < 2")?
 }
 
 pub fn drop_run(mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {

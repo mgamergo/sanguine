@@ -153,6 +153,9 @@ priv fn menus(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: vi
 
 // Between the state and the database
 
+/// A revision that no text reaches, for text whose last save failed.
+priv const NEVER: u64 = 18446744073709551615
+
 priv const FLAGS: [(str, str); 7] = [("autoclock", "0"), ("sound", "1"), ("remote", "1"), ("allow_hints", "1"), ("allow_marks", "1"), ("allow_fixes", "1"), ("fix_direct", "0")]
 
 priv fn number(s: str, other: i64) -> i64 { (try std.text.parse_i64(s)).ok() ?? other }
@@ -266,14 +269,18 @@ priv fn work(mut s: sanguine.state.State, mut db: sanguine.sql.Database, move to
     let id = s.id()
     match move todo {
         .Open { id: to } => open(mut s, mut db, to)?
-        .Draft => sanguine.store.set_draft(mut db, id, s.lang, s.code.text())?
+        .Draft => { sanguine.store.set_draft(mut db, id, s.lang, s.code.text())?; if !s.quit { s.refused = false } }
         .Note => sanguine.store.set_note(mut db, id, s.note.text())?
         .Cases => { for c in s.cases { if c.custom { sanguine.store.save_case(mut db, c)? } } }
         .Run { submit } => {
             let remote = submit && s.account != "" && s.has("remote")
             let run = sanguine.store.new_run(mut db, id, s.lang, s.code.text(), submit, remote)?
             shown_run(mut s, mut db, run)?
-            if !sanguine.native.again([if remote { "submit" } else { "judge" }, "$run"]) { s.sends.push(.Say("The judge could not be started")) }
+            if !sanguine.native.again([if remote { "submit" } else { "judge" }, "$run"]) {
+                sanguine.store.end_runs(mut db)?
+                shown_run(mut s, mut db, run)?
+                s.sends.push(.Say("The judge could not be started"))
+            }
         }
         .Lang { id: lang } => code(mut s, mut db, id, lang)?
         .Put { lang, code: text } => {
@@ -314,7 +321,9 @@ pub fn run(share: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std
 priv fn loop_on(mut db: sanguine.sql.Database, share: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, sanguine.native.Sys, ui.WindowHost } fails { sanguine.sql.Error } {
     let s = sanguine.state.State { now: sanguine.store.now() }
     s.exe = (try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? "sanguine"
+    sanguine.store.end_runs(mut db)?
     load(mut s, mut db)?
+    if s.entries.len() == 0 { s.sends.push(.Say("The bundled problems could not be read. Sync them in Settings.")) }
     let last = number(sanguine.store.get(mut db, "open_problem", "")?, 0)
     s.lang = sanguine.store.get(mut db, "open_lang", "python")?
     open(mut s, mut db, if last != 0 { last } else if s.entries.len() > 0 { s.entries[0].id } else { 0 })?
@@ -350,9 +359,14 @@ priv fn loop_on(mut db: sanguine.sql.Database, share: str) -> u8 needs { std.sys
             while s.todo.len() > 0 {
                 let next = s.todo.remove(0) catch { _ => break }
                 work(mut s, mut db, move next) catch { _ => {
-                    // What was not written stays marked as unsaved.
-                    s.kept = s.code.rev + 1
-                    s.sends.push(.Say("Not saved. Is the disk full?"))
+                    // What was not written stays marked as unsaved, and nothing that would replace it goes on.
+                    s.kept = NEVER
+                    s.note_kept = NEVER
+                    s.cases_kept = false
+                    let again = s.quit && s.refused
+                    if s.quit { s.refused = true }
+                    if !again { s.todo = []; s.quit = false }
+                    s.sends.push(.Say(if s.refused { "Not saved. Is the disk full? Closing again closes without saving." } else { "Not saved. Is the disk full?" }))
                 } }
                 r.invalidate_all()
             }

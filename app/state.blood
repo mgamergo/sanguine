@@ -159,6 +159,9 @@ pub struct State {
     /// The code as it is on disk, by the editor's count of changes.
     pub kept: u64 = 0
     pub note_kept: u64 = 0
+    pub cases_kept: bool = true
+    /// The disk took no more, which was said once. Closing again closes without saving.
+    pub refused: bool = false
 
     pub left: Side = .Statement
     pub low: u64 = 0
@@ -313,6 +316,7 @@ pub fn State.keep(mut s: State) {
     if s.problem is .None { return }
     if s.code.rev != s.kept { s.kept = s.code.rev; s.todo.push(.Draft) }
     if s.note.rev != s.note_kept { s.note_kept = s.note.rev; s.todo.push(.Note) }
+    if !s.cases_kept { s.cases_kept = true; s.todo.push(.Cases) }
 }
 
 pub fn State.spend(mut s: State) {
@@ -322,7 +326,7 @@ pub fn State.spend(mut s: State) {
 
 pub fn State.show_case(mut s: State, at: u64) {
     s.case = std.num.min<u64>(at, if s.cases.len() == 0 { 0 } else { s.cases.len() - 1 })
-    let (i, o) = if s.cases.len() == 0 { ("", "") } else { (std.text.trim_end(s.cases[s.case].input), std.text.trim_end(s.cases[s.case].output)) }
+    let (i, o) = if s.cases.len() == 0 { ("", "") } else if s.cases[s.case].custom { (s.cases[s.case].input.clone(), s.cases[s.case].output.clone()) } else { (std.text.trim_end(s.cases[s.case].input), std.text.trim_end(s.cases[s.case].output)) }
     s.input.set(i)
     s.output.set(o)
 }
@@ -392,7 +396,7 @@ priv fn State.edit(mut s: State, b: Box, move act: Act, w: f32, h: f32, mut c: u
         match b {
             .Code => c.after(std.time.millis(400), .Saved(s.code.rev))
             .Note => c.after(std.time.millis(400), .Saved(s.note.rev))
-            _ => { s.keep_case(); c.after(std.time.millis(400), .Saved(0)) }
+            _ => { s.keep_case(); s.cases_kept = false; c.after(std.time.millis(400), .Saved(0)) }
         }
     }
 }
@@ -430,7 +434,7 @@ pub fn State.pasted(mut s: State, b: Box, text: str, mut c: ui.Cmds<Msg>) {
     match b { .Code => s.code.paste(text), .Note => s.note.paste(text), .Input => s.input.paste(text), .Output => s.output.paste(text) }
     let shape = s.shape(b)
     if b is .Code { follow(mut s.code, shape, s.right_w(), s.code_h() - BAR * 2.0 - 26.0) }
-    if b is .Input | .Output { s.keep_case() }
+    if b is .Input | .Output { s.keep_case(); s.cases_kept = false }
     c.after(std.time.millis(400), .Saved(0))
 }
 
@@ -596,7 +600,7 @@ pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
             c.focus(code_id())
         }
         .ToastGone(n) => { if n == s.toast_n { s.toast = "" } }
-        .Saved(rev) => { if rev == 0 { s.todo.push(.Cases) }; if rev == 0 || rev == s.code.rev || rev == s.note.rev { s.keep() } }
+        .Saved(rev) => { if rev == 0 || rev == s.code.rev || rev == s.note.rev { s.keep() } }
     }
     s.fit()
 }

@@ -2,7 +2,7 @@
 namespace sanguine.native
 
 pub extern service Sys {
-    fn run(spec: [u8], limit_ms: u64, data_mb: u64, mut out: [u64]) -> i64 = "sg_run";
+    fn run(spec: [u8], limit_ms: u64, data_mb: u64, rss_mb: u64, mut out: [u64]) -> i64 = "sg_run";
     fn start() -> i64 = "sg_start";
     fn again(spec: [u8]) -> i64 = "sg_again";
     fn open(url: [u8]) -> i64 = "sg_open";
@@ -27,11 +27,11 @@ priv fn joined(parts: [str]) -> str {
     out
 }
 
-pub fn run(dir: str, input: str, output: str, errors: str, argv: [str], limit_ms: u64, data_mb: u64) -> Ran needs { Sys } {
+pub fn run(dir: str, input: str, output: str, errors: str, argv: [str], limit_ms: u64, data_mb: u64, rss_mb: u64 = 0) -> Ran needs { Sys } {
     let spec = joined([dir.clone(), input.clone(), output.clone(), errors.clone()])
     std.text.push(mut spec, joined(argv))
     let out: [u64; 5] = [0; 5]
-    let ok = Sys.run(std.bytes.of_str(spec).view_of(), limit_ms, data_mb, mut out)
+    let ok = Sys.run(std.bytes.of_str(spec).view_of(), limit_ms, data_mb, rss_mb, mut out)
     let ending: Ending = if ok != 0 { .Broken } else {
         match out[0] { 0 => .Fine, 1 => .Signal, 2 => .Late, 3 => .Missing, _ => .Failed }
     }

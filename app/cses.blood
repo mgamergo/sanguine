@@ -107,27 +107,28 @@ pub fn unpack(mut db: sanguine.sql.Database, file: str) -> u64 needs { sanguine.
     let bytes = std.compress.zstd.decompress(raw, 33_554_432) catch { _ => fail Trouble { code: "pack", why: "The bundled problem set is damaged." } }
     let pack = std.json.decode_bytes<Pack>(bytes) catch { _ => fail Trouble { code: "pack", why: "The bundled problem set is damaged." } }
     let _ = db.run("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.run("ROLLBACK") }
     for i in 0..pack.problems.len() { import(mut db, pack.problems[i], i.to_i64())? }
     sanguine.store.set(mut db, "set_date", pack.date)?
+    sanguine.store.set(mut db, "set_by", sanguine.VERSION)?
     let _ = db.run("COMMIT")?
     pack.problems.len()
 }
 
-priv fn folder() -> str needs { std.sys.Env } { sanguine.store.data_dir() }
-
 /// One request. The key goes through a file only its person can read, since arguments show up in process lists.
 priv fn call(verb: str, url: str, token: str, body: str) -> str needs { std.sys.Env, std.sys.Fs, sanguine.native.Sys } fails { Trouble, std.sys.IoError } {
-    let dir = folder()
+    let dir = sanguine.judge.scratch("net")
+    std.sys.Fs.make_dir_all(dir)?
+    defer std.sys.Fs.remove_tree(dir) catch { _ => () }
     std.sys.Fs.write("$dir/net.in", std.bytes.of_str(body))?
-    let config = "url = \"$url\"\nrequest = \"$verb\"\nsilent\nshow-error\nlocation\ncompressed\nmax-time = 40\nwrite-out = \"\\n%{http_code}\"\nuser-agent = \"Sanguine\"\n"
+    let config = "url = \"$url\"\nrequest = \"$verb\"\nsilent\nshow-error\ncompressed\nmax-time = 40\nwrite-out = \"\\n%{http_code}\"\nuser-agent = \"Sanguine\"\n"
+    // curl would hand the key to wherever a redirect points.
+    if token == "" { std.text.push(mut config, "location\n") }
     if token != "" { std.text.push(mut config, "header = \"X-Auth-Token: $token\"\n") }
     if body != "" { std.text.push(mut config, "header = \"Content-Type: application/json\"\ndata-binary = \"@$dir/net.in\"\n") } else if verb == "POST" { std.text.push(mut config, "data = \"\"\n") }
     std.sys.Fs.write("$dir/net.conf", std.bytes.of_str(config))?
     let ran = sanguine.native.run(dir, "/dev/null", "$dir/net.out", "$dir/net.err", ["curl", "-q", "--config", "$dir/net.conf"], 60_000, 0)
     let text = std.text.from_utf8_lossy((try std.sys.Fs.read("$dir/net.out")).ok() ?? [])
-    let _ = try std.sys.Fs.remove("$dir/net.conf")
-    let _ = try std.sys.Fs.remove("$dir/net.in")
-    let _ = try std.sys.Fs.remove("$dir/net.out")
     if ran.ending is .Missing { fail Trouble { code: "curl", why: "Sanguine needs `curl` to reach CSES." } }
     if !(ran.ending is .Fine) { fail Trouble { code: "network", why: "CSES could not be reached. Check the connection and try again." } }
     let cut = (try std.text.rfind(text, "\n")).ok() ?? 0
@@ -159,8 +160,13 @@ pub fn sync(mut db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, std.
     sanguine.store.set(mut db, "set_date", "@$today")?
 }
 
-priv fn token_file() -> str needs { std.sys.Env } { "${folder()}/cses.key" }
+priv fn token_file() -> str needs { std.sys.Env } { "${sanguine.store.data_dir()}/cses.key" }
 pub fn token() -> str needs { std.sys.Env, std.sys.Fs } { std.text.trim((try std.sys.Fs.read_text(token_file())).ok() ?? "") }
+
+/// Whether the sign-in with this page is still wanted: not cancelled, and not started anew.
+priv fn asked(mut db: sanguine.sql.Database, page: str) -> bool needs { std.sys.Fs, sanguine.native.Sys } fails { sanguine.sql.Error } {
+    sanguine.store.get(mut db, "login", "")? == "waiting" && sanguine.store.get(mut db, "login_url", "")? == page
+}
 
 /// Asks for a new key and waits until its person approves it on the site.
 pub fn login(mut db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } fails { sanguine.sql.Error, std.sys.IoError, Trouble } {
@@ -174,10 +180,11 @@ pub fn login(mut db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, std
     sanguine.native.open(page)
     for _ in 0..200 {
         std.time.sleep(std.time.millis(3000))
-        if sanguine.store.get(mut db, "login", "")? != "waiting" { return }
+        if !asked(mut db, page)? { return }
         // An error only means that nobody has approved it yet.
         let text = try { call("GET", "$SITE/api/login", key, "")? } catch { _ => "" }
         if text == "" { continue }
+        if !asked(mut db, page)? { return }
         let who = std.json.Value.parse(text) catch { _ => std.json.Value.Null }
         let name = text_of(who, "username")
         std.sys.Fs.write(token_file(), std.bytes.of_str(key))?
@@ -186,6 +193,7 @@ pub fn login(mut db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, std
         sanguine.store.bump(mut db)?
         return
     }
+    if !asked(mut db, page)? { return }
     fail Trouble { code: "late", why: "The sign-in was not approved in ten minutes." }
 }
 
