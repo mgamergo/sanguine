@@ -215,6 +215,8 @@ pub struct State {
 
 pub const TOP: f32 = 48.0
 pub const GAP: f32 = 8.0
+/// The narrowest a card may be.
+pub const SLIM: f32 = 300.0
 pub const BAR: f32 = 38.0
 pub const LIST_ROW: f32 = 40.0
 pub const LIST_HEAD: f32 = 150.0
@@ -243,7 +245,7 @@ pub fn State.clock_shown(s: State) -> i64 { if s.clock_down { std.num.max<i64>(s
 pub fn State.body_h(s: State) -> f32 { s.win.h - TOP - GAP }
 pub fn State.left_w(s: State) -> f32 {
     let all = s.win.w - GAP * 2.0
-    match s.full { .Left => all, .None => ((all - GAP) * s.split_x).round(), _ => 0.0 }
+    match s.full { .Left => all, .None => std.num.max<f32>(std.num.min<f32>(((all - GAP) * s.split_x).round(), all - GAP - SLIM), SLIM), _ => 0.0 }
 }
 pub fn State.right_w(s: State) -> f32 {
     let all = s.win.w - GAP * 2.0

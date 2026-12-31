@@ -54,7 +54,7 @@ pub fn draw(mut v: ui.View<sanguine.state.Msg>, s: view sanguine.state.State) {
         // A card on its way in or out keeps a width it can be read at, and its slot covers the rest.
         let clip = v.style(ui.Style { clip_children: true })
         v.row("cards", ui.Box { w: sanguine.paint.pt(vp.w), h: sanguine.paint.pt(vp.h), pad: ui.Insets { left: sanguine.state.GAP, top: sanguine.state.TOP, right: sanguine.state.GAP, bottom: sanguine.state.GAP } }) { mut v =>
-            if lw > 2.0 { v.row("slot", ui.Box { w: sanguine.paint.pt(lw), h: sanguine.paint.pt(tall), justify: .End, style: clip }) { mut v => sanguine.work.left(mut v, t, s, std.num.max<f32>(lw, 320.0)) } }
+            if lw > 2.0 { v.row("slot", ui.Box { w: sanguine.paint.pt(lw), h: sanguine.paint.pt(tall), justify: .End, style: clip }) { mut v => sanguine.work.left(mut v, t, s, std.num.max<f32>(lw, sanguine.state.SLIM)) } }
             if gx > 0.0 {
                 grip(mut v, t, "grip", gx, tall)
                 v.on_input { move ev => match ev.kind {
@@ -65,7 +65,7 @@ pub fn draw(mut v: ui.View<sanguine.state.Msg>, s: view sanguine.state.State) {
                 } }
             }
             if rw > 2.0 { v.col("right", ui.Box { w: sanguine.paint.pt(rw), h: sanguine.paint.pt(tall), style: clip }) { mut v =>
-                let w = std.num.max<f32>(rw, 360.0)
+                let w = std.num.max<f32>(rw, sanguine.state.SLIM)
                 if ch > 2.0 { v.col("above", ui.Box { w: sanguine.paint.pt(rw), h: sanguine.paint.pt(ch), style: clip }) { mut v => sanguine.work.code(mut v, t, s, w, std.num.max<f32>(ch, 130.0)) } }
                 if gy > 0.0 {
                     grip(mut v, t, "grip", rw, gy)
@@ -230,9 +230,9 @@ priv fn open(mut s: sanguine.state.State, mut db: sanguine.sql.Database, id: i64
     s.clock_from = if s.has("autoclock") && status < 2 { s.now } else { 0 }
 }
 
-/// Another process changed the database: a run that goes on, an agent, or a sync.
-priv fn woke(mut s: sanguine.state.State, mut db: sanguine.sql.Database) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
-    if sanguine.store.rev(mut db)? == s.rev { return }
+/// Another process changed the database: a run that goes on, an agent, or a sync. True when there is something new to draw.
+priv fn woke(mut s: sanguine.state.State, mut db: sanguine.sql.Database) -> bool needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    if sanguine.store.rev(mut db)? == s.rev { return false }
     let synced = s.sync.clone()
     outside(mut s, mut db)?
     let id = s.id()
@@ -249,7 +249,7 @@ priv fn woke(mut s: sanguine.state.State, mut db: sanguine.sql.Database) needs {
         }
     }
     if s.sync != synced && s.sync == "done" { list(mut s, mut db)?; s.sends.push(.Say("The problem set is up to date")) }
-    if id == 0 { return }
+    if id == 0 { return true }
     let newest: i64 = if s.helps.len() > 0 { s.helps[0].id } else { 0 }
     s.helps = sanguine.store.helps(mut db, id)?
     s.marks = sanguine.store.pointers(mut db, id, s.lang)?
@@ -259,6 +259,7 @@ priv fn woke(mut s: sanguine.state.State, mut db: sanguine.sql.Database) needs {
         if s.helps[k].level == "fix" && s.has("fix_direct") { s.sends.push(.UseFix(h)); break }
         if k == 0 { s.sends.push(.Say("${s.helps[k].agent} left ${match s.helps[k].level { "fix" => "a fix", "hint" => "a hint", _ => "a nudge" }}")) }
     }
+    true
 }
 
 priv fn work(mut s: sanguine.state.State, mut db: sanguine.sql.Database, move todo: sanguine.state.Todo) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } fails { sanguine.sql.Error } {
@@ -329,7 +330,7 @@ priv fn loop_on(mut db: sanguine.sql.Database, share: str) -> u8 needs { std.sys
             { s, mut sh =>
                 // The desktop names the app after its first title and never looks again.
                 sh.window_with(ui.app.MAIN, if !s.shown { "Sanguine" } else if s.problem is .Some(p) { "${p.title} - Sanguine" } else { "Sanguine" }, ui.app.WindowSpec {
-                    kind: .Standard { initial_size: ui.Size.new(1360.0, 860.0), min: .Some(ui.Size.new(900.0, 560.0)), close: .Ask }
+                    kind: .Standard { initial_size: ui.Size.new(1360.0, 860.0), min: .Some(ui.Size.new(640.0, 420.0)), close: .Ask }
                     theme: if s.dark { .Dark } else { .Light }
                     capacity: 1024
                 })
@@ -345,7 +346,7 @@ priv fn loop_on(mut db: sanguine.sql.Database, share: str) -> u8 needs { std.sys
             if r.open_error_count() > 0 { std.sys.Stdio.eprintln("sanguine: there is no screen to open a window on, or no Vulkan driver"); return 2 }
             s.shown = true
             if wake >= 0 { sanguine.native.drain(wake) }
-            woke(mut s, mut db) catch { _ => () }
+            if woke(mut s, mut db) catch { _ => true } { r.invalidate_all() }
             while s.todo.len() > 0 {
                 let next = s.todo.remove(0) catch { _ => break }
                 work(mut s, mut db, move next) catch { _ => {

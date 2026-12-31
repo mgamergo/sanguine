@@ -3,13 +3,13 @@ namespace sanguine.work
 
 priv fn card(t: sanguine.paint.Theme) -> ui.Style { ui.Style { bg: .Some(t.card), radius: 10.0, clip_children: true } }
 
-priv fn tab(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, key: str, sign: str, name: str, color: ui.Color, on: bool, badge: u64, move msg: sanguine.state.Msg) {
+priv fn tab(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, key: str, sign: str, name: str, color: ui.Color, on: bool, short: bool, badge: u64, move msg: sanguine.state.Msg) {
     let look = v.style(ui.Style { hover_bg: .Some(t.hover), radius: 6.0 })
     v.row(key, ui.Box { w: .Hug, h: sanguine.paint.pt(28.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0), style: look }) { mut v =>
         v.on_click(move msg)
         v.describe_label(name)
         sanguine.paint.icon(mut v, "sign", sign, 15.0, if on { color } else { color.with_alpha(0.6) })
-        sanguine.paint.text(mut v, "name", name, 13.0, if on { sanguine.paint.BOLD } else { sanguine.paint.SANS }, if on { t.ink } else { t.mid })
+        if on || !short { sanguine.paint.text(mut v, "name", name, 13.0, if on { sanguine.paint.BOLD } else { sanguine.paint.SANS }, if on { t.ink } else { t.mid }) }
         if badge > 0 {
             let dot = v.style(ui.Style { bg: .Some(t.blood), radius: 8.0 })
             v.row("badge", ui.Box { w: sanguine.paint.pt(16.0), h: sanguine.paint.pt(16.0), align: .Center, justify: .Center, style: dot }) { mut v => sanguine.paint.text(mut v, "n", "$badge", 10.5, sanguine.paint.BOLD, sanguine.paint.rgb(0xffffff)) }
@@ -93,15 +93,16 @@ pub fn left(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view
     let look = v.style(card(t))
     let bar = v.style(strip(t))
     let h = s.body_h()
+    let short = w < 430.0
     v.col("left", ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), style: look }) { mut v =>
         v.row("tabs", ui.Box { h: sanguine.paint.pt(sanguine.state.BAR), align: .Center, style: bar }) { mut v =>
-            tab(mut v, t, "statement", sanguine.icon.FILE_TEXT, "Description", t.blue, s.left is .Statement, 0, .Left(.Statement))
+            tab(mut v, t, "statement", sanguine.icon.FILE_TEXT, "Description", t.blue, s.left is .Statement, short, 0, .Left(.Statement))
             sanguine.paint.rule(mut v, "r1", t, 14.0)
-            tab(mut v, t, "help", sanguine.icon.LIGHTBULB, "Hints", t.amber, s.left is .Help, unread(s), .Left(.Help))
+            tab(mut v, t, "help", sanguine.icon.LIGHTBULB, "Hints", t.amber, s.left is .Help, short, unread(s), .Left(.Help))
             sanguine.paint.rule(mut v, "r2", t, 14.0)
-            tab(mut v, t, "submissions", sanguine.icon.HISTORY, "Submissions", t.blue, s.left is .Submissions, 0, .Left(.Submissions))
+            tab(mut v, t, "submissions", sanguine.icon.HISTORY, "Submissions", t.blue, s.left is .Submissions, short, 0, .Left(.Submissions))
             sanguine.paint.rule(mut v, "r3", t, 14.0)
-            tab(mut v, t, "notes", sanguine.icon.NOTEBOOK_PEN, "Notes", t.violet, s.left is .Notes, 0, .Left(.Notes))
+            tab(mut v, t, "notes", sanguine.icon.NOTEBOOK_PEN, "Notes", t.violet, s.left is .Notes, short, 0, .Left(.Notes))
             sanguine.paint.gap(mut v)
             full_button(mut v, t, s, .Left)
         }
@@ -126,6 +127,11 @@ pub fn left(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view
     }
 }
 
+priv fn standing(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, status: i64) {
+    if status >= 2 { sanguine.paint.pill(mut v, t, "solved", sanguine.icon.CIRCLE_CHECK, if status == 3 { "Accepted" } else { "Passes here" }, t.green) }
+    else if status == 1 { sanguine.paint.pill(mut v, t, "tried", sanguine.icon.CIRCLE_DOT, "Tried", t.amber) }
+}
+
 priv fn statement(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
     let .Some(p) = s.problem else {
         v.col("none", ui.Box { pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
@@ -137,19 +143,26 @@ priv fn statement(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s
     let status: i64 = 0
     let starred = false
     for e in s.entries { if e.id == p.id { status = e.status; starred = e.starred } }
+    // A narrow page has the section and the standing on a line of their own.
+    let short = w < 420.0
     v.col("page", ui.Box { pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 32.0 }, gap: 10.0 }) { mut v =>
         v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             sanguine.paint.text(mut v, "name", p.title, 22.0, sanguine.paint.BOLD, t.ink)
             sanguine.paint.gap(mut v)
-            if status >= 2 { sanguine.paint.pill(mut v, t, "solved", sanguine.icon.CIRCLE_CHECK, if status == 3 { "Accepted" } else { "Passes here" }, t.green) }
-            else if status == 1 { sanguine.paint.pill(mut v, t, "tried", sanguine.icon.CIRCLE_DOT, "Tried", t.amber) }
+            if !short { standing(mut v, t, status) }
             sanguine.paint.tap(mut v, t, "star", sanguine.icon.STAR, "Star", if starred { t.amber } else { t.dim }, starred, .Star(p.id))
         }
+        if short {
+            v.row("part", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                sanguine.paint.pill(mut v, t, "section", "", p.section, t.blood)
+                standing(mut v, t, status)
+            }
+        }
         v.row("facts", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
-            sanguine.paint.pill(mut v, t, "section", "", p.section, t.blood)
+            if !short { sanguine.paint.pill(mut v, t, "section", "", p.section, t.blood) }
             sanguine.paint.pill(mut v, t, "time", sanguine.icon.CLOCK, "${p.time_ms / 1000}.${p.time_ms % 1000 / 100} s", t.mid)
             sanguine.paint.pill(mut v, t, "memory", sanguine.icon.MEMORY_STICK, "${p.memory_mb} MB", t.mid)
-            if p.tried_by > 0 { sanguine.paint.pill(mut v, t, "rate", sanguine.icon.PERCENT, "${p.solved_by * 100 / p.tried_by}% solve it", t.mid) }
+            if p.tried_by > 0 { sanguine.paint.pill(mut v, t, "rate", sanguine.icon.PERCENT, "${p.solved_by * 100 / p.tried_by}%${if short { "" } else { " solve it" }}", t.mid) }
         }
         sanguine.statement.page(mut v, t, s.blocks, s.image, s.image_size, w)
         v.spacer("foot", .Fill, sanguine.paint.pt(10.0))
@@ -262,7 +275,7 @@ pub fn code(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view
     let bar = v.style(strip(t))
     v.col("code", ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), style: look }) { mut v =>
         v.row("tabs", ui.Box { h: sanguine.paint.pt(sanguine.state.BAR), align: .Center, style: bar }) { mut v =>
-            tab(mut v, t, "code", sanguine.icon.CODE_XML, "Code", t.green, true, 0, .Nothing)
+            tab(mut v, t, "code", sanguine.icon.CODE_XML, "Code", t.green, true, false, 0, .Nothing)
             sanguine.paint.gap(mut v)
             if s.marks.len() > 0 {
                 let n = s.marks.len()
@@ -316,9 +329,9 @@ pub fn low(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view 
     let bar = v.style(strip(t))
     v.col("low", ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), style: look }) { mut v =>
         v.row("tabs", ui.Box { h: sanguine.paint.pt(sanguine.state.BAR), align: .Center, style: bar }) { mut v =>
-            tab(mut v, t, "cases", sanguine.icon.SQUARE_CHECK, "Testcase", t.green, s.low == 0, 0, .Low(0))
+            tab(mut v, t, "cases", sanguine.icon.SQUARE_CHECK, "Testcase", t.green, s.low == 0, false, 0, .Low(0))
             sanguine.paint.rule(mut v, "r1", t, 14.0)
-            tab(mut v, t, "result", sanguine.icon.TERMINAL, "Test Result", t.green, s.low == 1, 0, .Low(1))
+            tab(mut v, t, "result", sanguine.icon.TERMINAL, "Test Result", t.green, s.low == 1, false, 0, .Low(1))
             sanguine.paint.gap(mut v)
             full_button(mut v, t, s, .Low)
             sanguine.paint.tap(mut v, t, "fold", if s.low_open { sanguine.icon.CHEVRON_DOWN } else { sanguine.icon.CHEVRON_RIGHT }, "Fold", t.dim, false, .LowOpen)

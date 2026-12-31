@@ -169,7 +169,7 @@ priv fn agents(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: v
     line(mut v, t, "seen", "Last connected", "") { mut v => sanguine.paint.text(mut v, "who", seen, 13.5, sanguine.paint.MEDIUM, if parts.len() == 2 { t.green } else { t.dim }) }
     snippet(mut v, t, "claude", "Claude Code", "claude mcp add sanguine -- ${s.exe} mcp", w)
     snippet(mut v, t, "codex", "Codex", "codex mcp add sanguine -- ${s.exe} mcp", w)
-    snippet(mut v, t, "json", "Others", "{\n  \"mcpServers\": {\n    \"sanguine\": { \"command\": \"${s.exe}\", \"args\": [\"mcp\"] }\n  }\n}", w)
+    snippet(mut v, t, "json", "Others", "{\n  \"mcpServers\": {\n    \"sanguine\": {\n      \"command\": \"${s.exe}\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}", w)
     v.spacer("room", .Fill, sanguine.paint.pt(14.0))
     sanguine.paint.text(mut v, "may", "What agents may do", 15.0, sanguine.paint.BOLD, t.ink)
     switch(mut v, t, s, "allow_hints", "Give nudges and hints", "Hints stay hidden until you open them")
