@@ -1,0 +1,270 @@
+/// Everything that talks to cses.fi, through the `curl` every Linux desktop has: the problem pages, the sign-in and submissions.
+namespace sanguine.cses
+
+pub const SITE: str = "https://cses.fi"
+
+@derive(Eq)
+pub struct Trouble { pub code: str, pub why: str }
+
+pub struct Listed { pub id: i64, pub title: str, pub section: str, pub solved_by: i64, pub tried_by: i64 }
+
+/// One problem in the bundled set.
+@derive(std.Json)
+pub struct Packed { pub id: i64, pub title: str, pub section: str, pub time_ms: i64, pub memory_mb: i64, pub solved_by: i64, pub tried_by: i64, pub html: str }
+
+@derive(std.Json)
+pub struct Pack { pub date: str, pub problems: Vec<Packed> }
+
+priv fn between(s: str, a: str, b: str, from: u64) -> Option<(str, u64)> {
+    let .Some(at) = (try std.text.find_from(s, a, from)).ok() else { return .None }
+    let start = at + a.len()
+    let .Some(end) = (try std.text.find_from(s, b, start)).ok() else { return .None }
+    .Some((s[start..end].clone(), end + b.len()))
+}
+
+priv fn number(s: str) -> i64 { (try std.text.parse_i64(std.text.trim(s))).ok() ?? 0 }
+
+pub fn read_list(html: str) -> Vec<Listed> {
+    let out: Vec<Listed> = []
+    let at: u64 = 0
+    let section = ""
+    loop {
+        let task = (try std.text.find_from(html, "<li class=\"task\"><a href=\"/problemset/task/", at)).ok() ?? html.len()
+        let head = (try std.text.find_from(html, "<h2>", at)).ok() ?? html.len()
+        if head < task {
+            let .Some((name, end)) = between(html, "<h2>", "</h2>", head) else { break }
+            section = sanguine.doc.unescape(name)
+            at = end
+            continue
+        }
+        if task >= html.len() { break }
+        let .Some((id, a)) = between(html, "/problemset/task/", "\"", task) else { break }
+        let .Some((title, b)) = between(html, ">", "</a>", a) else { break }
+        let solved: i64 = 0
+        let tried: i64 = 0
+        if between(html, "<span class=\"detail\">", "</span>", b) is .Some((detail, _)) {
+            let both: Vec<str> = std.text.split(detail, "/")
+            if both.len() == 2 { solved = number(both[0]); tried = number(both[1]) }
+        }
+        out.push(Listed { id: number(std.text.replace(id, "/", "")), title: sanguine.doc.unescape(title), section: section.clone(), solved_by: solved, tried_by: tried })
+        at = b
+    }
+    out
+}
+
+priv fn squeeze(html: str) -> str {
+    let s = std.text.replace(html, "<span class=\"math math-inline\">", "<span math>")
+    s = std.text.replace(s, "<span class=\"math math-display\">", "<span math display>")
+    std.text.trim(s)
+}
+
+/// Reads one task page. Nothing comes back when it is not a page with a statement.
+pub fn read_page(l: Listed, page: str) -> Option<Packed> {
+    let .Some((_, from)) = between(page, "<div class=\"md\"", ">", 0) else { return .None }
+    let .Some(end) = (try std.text.find_from(page, "<div class=\"nav sidebar\"", from)).ok() else { return .None }
+    // Two closing tags belong to the page around the statement.
+    let html = std.text.trim(page[from..end])
+    for _ in 0..2 { html = std.text.trim((try std.text.strip_suffix(html, "</div>")).ok() ?? html) }
+    let time: i64 = 1000
+    if between(page, "<b>Time limit:</b>", "s</li>", 0) is .Some((t, _)) {
+        // Always written with two digits after the point, as in 1.00.
+        time = number(std.text.replace(t, ".", "")) * 10
+    }
+    let memory: i64 = 512
+    if between(page, "<b>Memory limit:</b>", "MB</li>", 0) is .Some((m, _)) { memory = number(m) }
+    .Some(Packed { id: l.id, title: l.title.clone(), section: l.section.clone(), time_ms: time, memory_mb: memory, solved_by: l.solved_by, tried_by: l.tried_by, html: squeeze(html) })
+}
+
+/// The examples in a statement: the block after "Input:" with the one after "Output:".
+pub fn samples(blocks: Vec<sanguine.doc.Block>) -> Vec<sanguine.store.Case> {
+    let out: Vec<sanguine.store.Case> = []
+    let input: Option<str> = .None
+    let said = ""
+    for b in blocks {
+        match b {
+            .Para { runs } => said = if runs.len() > 0 { std.text.trim(runs[0].text) } else { "" }
+            .Pre { text } => {
+                if std.text.starts_with(said, "Input") { input = .Some(text.clone()) }
+                else if std.text.starts_with(said, "Output") {
+                    if input is .Some(i) { out.push(sanguine.store.Case { input: "$i\n", output: "$text\n" }) }
+                    input = .None
+                }
+                said = ""
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+pub fn import(mut db: sanguine.sql.Database, p: Packed, pos: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    sanguine.store.put_problem(mut db, sanguine.store.Problem { id: p.id, title: p.title.clone(), section: p.section.clone(), time_ms: p.time_ms, memory_mb: p.memory_mb, html: p.html.clone(), solved_by: p.solved_by, tried_by: p.tried_by }, pos, samples(sanguine.doc.read(p.html)))?
+}
+
+/// Fills a new database from the set that ships with the app.
+pub fn unpack(mut db: sanguine.sql.Database, file: str) -> u64 needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error, std.sys.IoError, Trouble } {
+    let raw = std.sys.Fs.read(file)?
+    let bytes = std.compress.zstd.decompress(raw, 33_554_432) catch { _ => fail Trouble { code: "pack", why: "The bundled problem set is damaged." } }
+    let pack = std.json.decode_bytes<Pack>(bytes) catch { _ => fail Trouble { code: "pack", why: "The bundled problem set is damaged." } }
+    let _ = db.run("BEGIN IMMEDIATE")?
+    errdefer { let _ = try db.run("ROLLBACK") }
+    for i in 0..pack.problems.len() { import(mut db, pack.problems[i], i.to_i64())? }
+    sanguine.store.set(mut db, "set_date", pack.date)?
+    sanguine.store.set(mut db, "set_by", sanguine.VERSION)?
+    let _ = db.run("COMMIT")?
+    pack.problems.len()
+}
+
+/// One request. The key goes through a file only its person can read, since arguments show up in process lists.
+priv fn call(verb: str, url: str, token: str, body: str) -> str needs { std.sys.Env, std.sys.Fs, sanguine.native.Sys } fails { Trouble, std.sys.IoError } {
+    let dir = sanguine.judge.scratch("net")
+    std.sys.Fs.make_dir_all(dir)?
+    defer std.sys.Fs.remove_tree(dir) catch { _ => () }
+    std.sys.Fs.write("$dir/net.in", std.bytes.of_str(body))?
+    let config = "url = \"$url\"\nrequest = \"$verb\"\nsilent\nshow-error\ncompressed\nmax-time = 40\nwrite-out = \"\\n%{http_code}\"\nuser-agent = \"Sanguine\"\n"
+    // curl would hand the key to wherever a redirect points.
+    if token == "" { std.text.push(mut config, "location\n") }
+    if token != "" { std.text.push(mut config, "header = \"X-Auth-Token: $token\"\n") }
+    if body != "" { std.text.push(mut config, "header = \"Content-Type: application/json\"\ndata-binary = \"@$dir/net.in\"\n") } else if verb == "POST" { std.text.push(mut config, "data = \"\"\n") }
+    std.sys.Fs.write("$dir/net.conf", std.bytes.of_str(config))?
+    let ran = sanguine.native.run(dir, "/dev/null", "$dir/net.out", "$dir/net.err", ["curl", "-q", "--config", "$dir/net.conf"], 60_000, 0)
+    let text = std.text.from_utf8_lossy((try std.sys.Fs.read("$dir/net.out")).ok() ?? [])
+    if ran.ending is .Missing { fail Trouble { code: "curl", why: "Sanguine needs `curl` to reach CSES." } }
+    if !(ran.ending is .Fine) { fail Trouble { code: "network", why: "CSES could not be reached. Check the connection and try again." } }
+    let cut = (try std.text.rfind(text, "\n")).ok() ?? 0
+    let status = number(text[cut..text.len()])
+    let answer = text[0..cut].clone()
+    if status >= 200 && status < 300 { return answer }
+    let v = std.json.Value.parse(answer) catch { _ => fail Trouble { code: "http", why: "CSES answered with an error ($status)." } }
+    fail Trouble { code: text_of(v, "code"), why: text_of(v, "message") }
+}
+
+pub fn text_of(v: std.json.Value, name: str) -> str {
+    match v.get(name) catch { _ => return "" } { .Str { value } => value.clone(), .Number { value } => value.text.clone(), .Bool { value } => "$value", _ => "" }
+}
+
+/// Reads the whole set again from the site, a page at a time.
+pub fn sync(mut db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } fails { sanguine.sql.Error, std.sys.IoError, Trouble } {
+    let all = read_list(call("GET", "$SITE/problemset/", "", "")?)
+    if all.len() < 100 { fail Trouble { code: "list", why: "The problem list on CSES looks different than expected." } }
+    for i in 0..all.len() {
+        if i % 5 == 0 {
+            sanguine.store.set(mut db, "sync", "$i/${all.len()}")?
+            sanguine.store.bump(mut db)?
+        }
+        let page = call("GET", "$SITE/problemset/task/${all[i].id}", "", "")?
+        if read_page(all[i], page) is .Some(p) { import(mut db, p, i.to_i64())? }
+        std.time.sleep(std.time.millis(250))
+    }
+    let today = std.time.wall_ns() / 1_000_000_000
+    sanguine.store.set(mut db, "set_date", "@$today")?
+}
+
+priv fn token_file() -> str needs { std.sys.Env } { "${sanguine.store.data_dir()}/cses.key" }
+pub fn token() -> str needs { std.sys.Env, std.sys.Fs } { std.text.trim((try std.sys.Fs.read_text(token_file())).ok() ?? "") }
+
+/// Whether the sign-in with this page is still wanted: not cancelled, and not started anew.
+priv fn asked(mut db: sanguine.sql.Database, page: str) -> bool needs { std.sys.Fs, sanguine.native.Sys } fails { sanguine.sql.Error } {
+    sanguine.store.get(mut db, "login", "")? == "waiting" && sanguine.store.get(mut db, "login_url", "")? == page
+}
+
+/// Asks for a new key and waits until its person approves it on the site.
+pub fn login(mut db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } fails { sanguine.sql.Error, std.sys.IoError, Trouble } {
+    let before = sanguine.store.get(mut db, "login", "")?
+    let v = std.json.Value.parse(call("POST", "$SITE/api/login", "", "")?) catch { _ => fail Trouble { code: "json", why: "CSES sent something unexpected." } }
+    let key = text_of(v, "X-Auth-Token")
+    let page = text_of(v, "authentication_url")
+    if key == "" || !std.text.starts_with(page, "https://") { fail Trouble { code: "json", why: "CSES sent something unexpected." } }
+    if before == "waiting" && sanguine.store.get(mut db, "login", "")? != "waiting" { return }
+    sanguine.store.set(mut db, "login_url", page)?
+    sanguine.store.set(mut db, "login", "waiting")?
+    sanguine.store.bump(mut db)?
+    sanguine.native.open(page)
+    for _ in 0..200 {
+        std.time.sleep(std.time.millis(3000))
+        if !asked(mut db, page)? { return }
+        // An error only means that nobody has approved it yet.
+        let text = try { call("GET", "$SITE/api/login", key, "")? } catch { _ => "" }
+        if text == "" { continue }
+        let who = std.json.Value.parse(text) catch { _ => std.json.Value.Null }
+        let name = text_of(who, "username")
+        // Nobody can cancel between the look and the key.
+        let _ = db.run("BEGIN IMMEDIATE")?
+        errdefer { let _ = try db.run("ROLLBACK") }
+        if !asked(mut db, page)? { let _ = db.run("COMMIT")?; return }
+        std.sys.Fs.write(token_file(), std.bytes.of_str(key))?
+        sanguine.store.set(mut db, "account", if name == "" { "your account" } else { name })?
+        sanguine.store.set(mut db, "login", "in")?
+        let _ = db.run("COMMIT")?
+        sanguine.store.bump(mut db)?
+        return
+    }
+    if !asked(mut db, page)? { return }
+    fail Trouble { code: "late", why: "The sign-in was not approved in ten minutes." }
+}
+
+pub fn logout(mut db: sanguine.sql.Database) needs { std.sys.Env, std.sys.Fs, sanguine.native.Sys } fails { sanguine.sql.Error } {
+    let key = token()
+    if key != "" { let _ = try { call("POST", "$SITE/api/logout", key, "")? } catch { _ => "" } }
+    let _ = try std.sys.Fs.remove(token_file())
+    sanguine.store.set(mut db, "account", "")?
+    sanguine.store.set(mut db, "login", "")?
+}
+
+priv fn verdict(s: str) -> str {
+    match s {
+        "ACCEPTED" => "AC", "WRONG ANSWER" => "WA", "TIME LIMIT EXCEEDED" => "TLE", "MEMORY LIMIT EXCEEDED" => "MLE", "RUNTIME ERROR" => "RE", "COMPILE ERROR" => "CE", "OUTPUT LIMIT EXCEEDED" => "OLE"
+        _ => s.clone()
+    }
+}
+
+priv fn take(mut r: sanguine.store.Run, v: std.json.Value) {
+    r.remote_id = number(text_of(v, "id"))
+    let progress = v.get("test_progress") catch { _ => std.json.Value.Null }
+    let total = number(text_of(progress, "total_tests"))
+    if total > 0 { r.total = total; r.passed = number(text_of(progress, "finished_tests")) }
+    let tests = v.get("tests") catch { _ => std.json.Value.Null }
+    let good: i64 = 0
+    let seen: i64 = 0
+    loop {
+        let one = tests.at(seen.to_u64()) catch { _ => break }
+        seen += 1
+        if text_of(one, "verdict") == "ACCEPTED" { good += 1 }
+        r.time_ms = std.num.max<i64>(r.time_ms, number(text_of(one, "time")))
+    }
+    if seen > 0 { r.total = seen; r.passed = good }
+    let result = text_of(v, "result")
+    let status = text_of(v, "status")
+    if text_of(v, "pending") == "false" {
+        r.state = "done"
+        r.verdict = verdict(if status == "COMPILE ERROR" { status } else if result == "" { status } else { result })
+        r.message = text_of(v, "compiler")
+    } else { r.message = status }
+}
+
+pub fn submit(mut db: sanguine.sql.Database, id: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } fails { sanguine.sql.Error, std.sys.IoError, Trouble } {
+    let .Some(r) = sanguine.store.run(mut db, id)? else { return }
+    let l = sanguine.lang.of(r.lang)
+    let key = token()
+    let code = std.enc.base64_str(std.bytes.of_str(r.code), .Standard)
+    let option = if l.option == "" { "null" } else { std.json.encode(l.option) }
+    let body = "{\"language\":{\"name\":${std.json.encode(l.cses)},\"option\":$option},\"filename\":${std.json.encode(l.file)},\"content\":\"$code\"}"
+    r.state = "sending"
+    sanguine.store.save_run(mut db, r)?
+    sanguine.store.bump(mut db)?
+    let text = call("POST", "$SITE/api/courses/problemset/submissions?task=${r.problem}", key, body)?
+    r.state = "running"
+    for _ in 0..180 {
+        let v = std.json.Value.parse(text) catch { _ => fail Trouble { code: "json", why: "CSES sent something unexpected." } }
+        take(mut r, v)
+        if r.state == "done" { break }
+        sanguine.store.save_run(mut db, r)?
+        sanguine.store.bump(mut db)?
+        std.time.sleep(std.time.millis(1000))
+        text = call("GET", "$SITE/api/courses/problemset/submissions/${r.remote_id}?poll=true", key, "")?
+    }
+    if r.state != "done" { fail Trouble { code: "late", why: "CSES is still judging. The result will be on cses.fi." } }
+    sanguine.store.reached(mut db, r.problem, if r.verdict == "AC" { 3 } else { 1 })?
+    sanguine.store.save_run(mut db, r)?
+    sanguine.store.bump(mut db)?
+}

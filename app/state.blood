@@ -1,0 +1,606 @@
+/// What the window shows and what every message does to it. Nothing here touches the disk or another
+/// process: work of that kind is put on `todo`, which the main loop does between frames.
+namespace sanguine.state
+
+@derive(Copy, Eq)
+pub enum Box { Code, Note, Input, Output }
+
+@derive(Copy, Eq)
+pub enum Side { Statement, Help, Submissions, Notes }
+
+@derive(Copy, Eq)
+pub enum Full { None, Left, Code, Low }
+
+@derive(Copy, Eq)
+pub enum Menu { None, Lang, Timer }
+
+@derive(Copy, Eq)
+pub enum Page { General, Editor, Problems, Languages, Account, Agents, Shortcuts, About }
+
+pub enum Act {
+    Type(str)
+    Go(sanguine.editor.Go, bool)
+    Enter
+    Erase(bool, bool)
+    Indent(bool)
+    Comment
+    Shift(bool)
+    Twice
+    All
+    Copy
+    Cut
+    Paste
+    Undo
+    Redo
+    Press(sanguine.editor.Pos, u32, bool)
+    Drag(sanguine.editor.Pos, f32)
+    Wheel(f32, f32)
+    Focus(bool)
+    Release
+}
+
+pub enum Msg {
+    Nothing
+    Woke
+    Tick
+    Resized(f32, f32, bool)
+    Quit
+    Open(i64)
+    Step(i64)
+    Random
+    Left(Side)
+    Low(u64)
+    LowOpen
+    Edit(Box, Act, f32, f32)
+    Run(bool)
+    Lang(str)
+    Menu(Menu)
+    SplitX(f32, bool)
+    SplitY(f32, bool)
+    Full(Full)
+    List(bool)
+    Search(str)
+    Section(i64)
+    Status(u64)
+    ListWheel(f32, f32)
+    Star(i64)
+    Settings(bool)
+    Page(Page)
+    Connect
+    Dark(bool)
+    CodeSize(i64)
+    Flag(str)
+    Case(u64)
+    AddCase
+    DropCase(i64)
+    Result(u64)
+    Submission(i64)
+    TakeCode
+    Reveal(i64)
+    Dismiss(i64)
+    UseFix(i64)
+    Diff(i64)
+    ClearMarks
+    DropMark(i64)
+    JumpTo(i64)
+    Tidy
+    Reset
+    ClockMode(u64)
+    ClockGo
+    ClockZero
+    ClockLimit(i64)
+    CopyText(str, str)
+    Sync
+    Login
+    Logout
+    StopLogin
+    Remote(bool)
+    Link(str)
+    ToastGone(u64)
+    Say(str)
+    First
+    Back
+    Pasted(Box, str)
+    Saved(u64)
+}
+
+pub enum Todo {
+    Open { id: i64 }
+    Draft
+    Note
+    Cases
+    Run { submit: bool }
+    Lang { id: str }
+    /// Code that comes from somewhere else, such as a fix, with its language.
+    Put { lang: str, code: str }
+    Set { key: str, value: str }
+    Star { id: i64, on: bool }
+    AddCase { input: str, output: str }
+    DropCase { id: i64 }
+    Submission { id: i64 }
+    HelpState { id: i64, state: str }
+    ClearMarks
+    DropMark { id: i64 }
+    Job { name: str }
+    Link { url: str }
+    Spent { id: i64, seconds: i64 }
+}
+
+pub struct State {
+    pub todo: Vec<Todo> = []
+    pub quit: bool = false
+    pub shown: bool = false
+    /// The database's count of changes from other processes, as last seen.
+    pub rev: str = ""
+    /// Messages that work outside of an update gives rise to.
+    pub sends: Vec<Msg> = []
+    pub win: ui.Size = ui.Size { w: 1280.0, h: 800.0 }
+    pub awake: bool = true
+    /// Seconds since 1970, set before every update.
+    pub now: i64 = 0
+
+    pub entries: Vec<sanguine.store.Entry> = []
+    pub sections: Vec<str> = []
+    pub problem: Option<sanguine.store.Problem> = .None
+    pub blocks: Vec<sanguine.doc.Block> = []
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub image_size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    pub cases: Vec<sanguine.store.Case> = []
+    pub case: u64 = 0
+
+    pub lang: str = "cpp"
+    pub code: sanguine.editor.Editor = sanguine.editor.Editor.make("", "")
+    pub note: sanguine.editor.Editor = sanguine.editor.Editor.make("", "")
+    pub input: sanguine.editor.Editor = sanguine.editor.Editor.make("", "")
+    pub output: sanguine.editor.Editor = sanguine.editor.Editor.make("", "")
+    pub focus: Option<Box> = .None
+    /// The box the pointer selects in while its button is down.
+    pub held: Option<Box> = .None
+    /// The code as it is on disk, by the editor's count of changes.
+    pub kept: u64 = 0
+    pub note_kept: u64 = 0
+    pub cases_kept: bool = true
+    /// The disk took no more, which was said once. Closing again closes without saving.
+    pub refused: bool = false
+
+    pub left: Side = .Statement
+    pub low: u64 = 0
+    pub low_open: bool = true
+    pub split_x: f32 = 0.42
+    pub split_y: f32 = 0.60
+    pub dragging: bool = false
+    pub full: Full = .None
+    pub menu: Menu = .None
+
+    pub run: Option<sanguine.store.Run> = .None
+    pub run_cases: Vec<sanguine.store.RunCase> = []
+    pub result: u64 = 0
+    pub submissions: Vec<sanguine.store.Run> = []
+    pub submission: Option<sanguine.store.Run> = .None
+    pub helps: Vec<sanguine.store.Help> = []
+    pub open_helps: Vec<i64> = []
+    pub diff: i64 = 0
+    pub marks: Vec<sanguine.store.Pointer> = []
+
+    pub list: bool = false
+    pub query: str = ""
+    pub section: i64 = -1
+    pub status: u64 = 0
+    pub list_y: f32 = 0.0
+
+    pub settings: bool = false
+    pub page: Page = .General
+    pub dark: bool = true
+    pub code_size: i64 = 14
+    pub flags: Vec<str> = []
+    pub tools: Vec<str> = []
+    pub exe: str = ""
+
+    pub clock_down: bool = false
+    pub clock_from: i64 = 0
+    pub clock_had: i64 = 0
+    pub clock_limit: i64 = 30
+    pub clock_rang: bool = false
+    pub since: i64 = 0
+
+    pub account: str = ""
+    pub login: str = ""
+    pub login_url: str = ""
+    pub sync: str = ""
+    pub set_date: str = ""
+    pub agent: str = ""
+
+    pub copied: Option<str> = .None
+    pub paste: Option<Box> = .None
+    pub toast: str = ""
+    pub toast_n: u64 = 0
+}
+
+pub const TOP: f32 = 48.0
+pub const GAP: f32 = 8.0
+/// The narrowest a card may be.
+pub const SLIM: f32 = 300.0
+pub const BAR: f32 = 38.0
+pub const LIST_ROW: f32 = 40.0
+pub const LIST_HEAD: f32 = 150.0
+
+pub fn State.has(s: State, flag: str) -> bool { for f in s.flags { if f == flag { return true } }; false }
+
+pub fn State.say(mut s: State, words: str, mut c: ui.Cmds<Msg>) {
+    s.toast = words.clone()
+    s.toast_n += 1
+    c.after(std.time.millis(2600), .ToastGone(s.toast_n))
+}
+
+/// Where the code box is in the window, to put the keyboard there.
+priv fn code_id() -> ui.Id { ui.Id.root().child("root").child("cards").child("right").child("above").child("code").child("area").child("ink") }
+
+pub fn State.id(s: State) -> i64 { match s.problem { .Some(p) => p.id, .None => 0 } }
+
+pub fn State.busy(s: State) -> bool { match s.run { .Some(r) => r.state != "done", .None => false } }
+
+pub fn State.ticking(s: State) -> bool { s.clock_from > 0 }
+pub fn State.clock_seconds(s: State) -> i64 { s.clock_had + if s.clock_from > 0 { std.num.max<i64>(s.now - s.clock_from, 0) } else { 0 } }
+/// What the clock says: up from zero, or down to it.
+pub fn State.clock_shown(s: State) -> i64 { if s.clock_down { std.num.max<i64>(s.clock_limit * 60 - s.clock_seconds(), 0) } else { s.clock_seconds() } }
+
+// The size of the panels, which both drawing and wrapping go by.
+pub fn State.body_h(s: State) -> f32 { s.win.h - TOP - GAP }
+pub fn State.left_w(s: State) -> f32 {
+    let all = s.win.w - GAP * 2.0
+    match s.full { .Left => all, .None => std.num.max<f32>(std.num.min<f32>(((all - GAP) * s.split_x).round(), all - GAP - SLIM), SLIM), _ => 0.0 }
+}
+pub fn State.right_w(s: State) -> f32 {
+    let all = s.win.w - GAP * 2.0
+    match s.full { .Left => 0.0, .None => all - GAP - s.left_w(), _ => all }
+}
+pub fn State.code_h(s: State) -> f32 {
+    let all = s.body_h()
+    match s.full { .Low => 0.0, .Code => all, _ => if s.low_open { ((all - GAP) * s.split_y).round() } else { all - GAP - BAR } }
+}
+pub fn State.low_h(s: State) -> f32 {
+    match s.full { .Low => s.body_h(), .Code => 0.0, _ => s.body_h() - GAP - s.code_h() }
+}
+
+pub struct Shape { pub size: f32, pub line: f32, pub cell: f32, pub left: f32, pub top: f32 }
+
+/// How text stands in one of the boxes.
+pub fn State.shape(s: State, b: Box) -> Shape {
+    match b {
+        .Code => {
+            let size = s.code_size.to_f32()
+            let cell = size * sanguine.paint.ADVANCE
+            let digits: u64 = if s.code.lines.len() >= 1000 { 4 } else if s.code.lines.len() >= 100 { 3 } else { 2 }
+            Shape { size, line: (size * 1.5).round(), cell, left: 26.0 + digits.to_f32() * cell + 12.0, top: 6.0 }
+        }
+        _ => Shape { size: 13.0, line: 20.0, cell: 13.0 * sanguine.paint.ADVANCE, left: 12.0, top: 10.0 }
+    }
+}
+
+pub fn State.box_of(s: State, b: Box) -> view sanguine.editor.Editor { match b { .Code => s.code, .Note => s.note, .Input => s.input, .Output => s.output } }
+
+priv fn State.fit(mut s: State) {
+    let shape = s.shape(.Note)
+    s.note.set_wrap(((s.left_w() - 24.0 - shape.left * 2.0) / shape.cell).to_u64())
+}
+
+/// Which problems the list shows, in its order. A section head stands as the negative of its number, one less.
+pub fn State.listed(s: State) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let query = std.text.ascii_lower_str(std.text.trim(s.query))
+    let head: i64 = -1
+    for i in 0..s.entries.len() {
+        let e: view sanguine.store.Entry = s.entries[i]
+        let section: i64 = 0
+        for k in 0..s.sections.len() { if s.sections[k] == e.section { section = k.to_i64(); break } }
+        if s.section >= 0 && section != s.section { continue }
+        let keep = match s.status { 1 => e.status == 0, 2 => e.status == 1, 3 => e.status >= 2, 4 => e.starred, _ => true }
+        if !keep { continue }
+        if query != "" && !std.text.contains(std.text.ascii_lower_str(e.title), query) && !std.text.starts_with("${e.id}", query) { continue }
+        if section != head { head = section; out.push(-1 - section) }
+        out.push(i.to_i64())
+    }
+    out
+}
+
+priv fn State.open(mut s: State, id: i64) {
+    if id == 0 { return }
+    s.keep()
+    s.spend()
+    s.todo.push(.Open { id })
+    s.menu = .None
+}
+
+/// Puts what was typed since the last time on its way to the disk.
+pub fn State.keep(mut s: State) {
+    if s.problem is .None { return }
+    if s.code.rev != s.kept { s.kept = s.code.rev; s.todo.push(.Draft) }
+    if s.note.rev != s.note_kept { s.note_kept = s.note.rev; s.todo.push(.Note) }
+    if !s.cases_kept { s.cases_kept = true; s.todo.push(.Cases) }
+}
+
+pub fn State.spend(mut s: State) {
+    if s.since > 0 && s.awake && s.now > s.since { s.todo.push(.Spent { id: s.id(), seconds: s.now - s.since }) }
+    s.since = s.now
+}
+
+pub fn State.show_case(mut s: State, at: u64) {
+    s.case = std.num.min<u64>(at, if s.cases.len() == 0 { 0 } else { s.cases.len() - 1 })
+    let (i, o) = if s.cases.len() == 0 { ("", "") } else if s.cases[s.case].custom { (s.cases[s.case].input.clone(), s.cases[s.case].output.clone()) } else { (std.text.trim_end(s.cases[s.case].input), std.text.trim_end(s.cases[s.case].output)) }
+    s.input.set(i)
+    s.output.set(o)
+}
+
+priv fn State.keep_case(mut s: State) {
+    if s.case >= s.cases.len() { return }
+    if !s.cases[s.case].custom { return }
+    s.cases[s.case].input = s.input.text()
+    s.cases[s.case].output = s.output.text()
+}
+
+/// Where a mark stands now. It follows the text of its line when lines above came or went.
+pub fn State.mark_line(s: State, m: sanguine.store.Pointer) -> u64 {
+    let at = std.num.max<i64>(m.line - 1, 0).to_u64()
+    let n = s.code.lines.len()
+    if at < n && s.code.lines[at] == m.anchor || std.text.trim(m.anchor) == "" { return std.num.min<u64>(at, n - 1) }
+    for d in 1..n {
+        if at + d < n && s.code.lines[at + d] == m.anchor { return at + d }
+        if at >= d && at - d < n && s.code.lines[at - d] == m.anchor { return at - d }
+    }
+    std.num.min<u64>(at, n - 1)
+}
+
+/// Keeps the caret in sight of a box that is `w` by `h`.
+priv fn follow(mut e: sanguine.editor.Editor, shape: Shape, w: f32, h: f32) {
+    let (row, cell) = e.place(e.caret)
+    let y = row.to_f32() * shape.line
+    let room = h - shape.top * 2.0
+    if y < e.scroll_y { e.scroll_y = y }
+    if y + shape.line > e.scroll_y + room { e.scroll_y = y + shape.line - room }
+    if e.wrap > 0 { e.scroll_x = 0.0; return }
+    let x = cell.to_f32() * shape.cell
+    let wide = w - shape.left - 24.0
+    if x < e.scroll_x { e.scroll_x = std.num.max<f32>(x - 40.0, 0.0) }
+    if x > e.scroll_x + wide { e.scroll_x = x - wide + 40.0 }
+}
+
+priv fn bound(mut e: sanguine.editor.Editor, shape: Shape, code: bool, h: f32) {
+    let all = e.rows.len().to_f32() * shape.line
+    // Code may scroll until its last line is near the top, other text only to its end.
+    let most = if code { all - shape.line * 3.0 } else { all + shape.top * 2.0 - h }
+    e.scroll_y = std.num.max<f32>(std.num.min<f32>(e.scroll_y, most), 0.0)
+}
+
+priv fn State.edit(mut s: State, b: Box, move act: Act, w: f32, h: f32, mut c: ui.Cmds<Msg>) {
+    let shape = s.shape(b)
+    let locked = (b is .Input | .Output) && (s.case >= s.cases.len() || !s.cases[s.case].custom)
+    let changes = act is .Type(_) | .Enter | .Erase(_, _) | .Indent(_) | .Comment | .Shift(_) | .Twice | .Cut | .Paste | .Undo | .Redo
+    if locked && changes { s.say("Examples stay as they are. Add a case with + to change it.", mut c); return }
+    match act {
+        .Paste => { s.paste = .Some(b); return }
+        .Focus(on) => { if on { s.focus = .Some(b) } else if s.focus == .Some(b) { s.focus = .None }; return }
+        .Press(_, _, _) => { s.focus = .Some(b); s.held = .Some(b); s.menu = .None }
+        .Release => { s.held = .None; return }
+        _ => ()
+    }
+    let mark = if b is .Code { sanguine.lang.of(s.lang).comment } else { "" }
+    let code = b is .Code
+    let (changed, copied) = match b {
+        .Code => act_on(mut s.code, move act, shape, w, h, mark, code)
+        .Note => act_on(mut s.note, move act, shape, w, h, mark, code)
+        .Input => act_on(mut s.input, move act, shape, w, h, mark, code)
+        .Output => act_on(mut s.output, move act, shape, w, h, mark, code)
+    }
+    if copied is .Some(t) { s.copied = .Some(t) }
+    if changed {
+        match b {
+            .Code => c.after(std.time.millis(400), .Saved(s.code.rev))
+            .Note => c.after(std.time.millis(400), .Saved(s.note.rev))
+            _ => { s.keep_case(); s.cases_kept = false; c.after(std.time.millis(400), .Saved(0)) }
+        }
+    }
+}
+
+/// Says whether the text changed, and what goes to the clipboard.
+priv fn act_on(mut e: sanguine.editor.Editor, move act: Act, shape: Shape, w: f32, h: f32, mark: str, code: bool) -> (bool, Option<str>) {
+    let was = e.rev
+    let stay = false
+    let copied: Option<str> = .None
+    match move act {
+        .Type(t) => e.type_text(t)
+        .Go(how, hold) => e.go(how, hold, std.num.max<f32>(h / shape.line - 2.0, 1.0).to_u64())
+        .Enter => e.enter()
+        .Erase(forward, word) => e.erase(forward, word)
+        .Indent(out) => e.indent(out)
+        .Comment => { if mark != "" { e.comment(mark) } }
+        .Shift(up) => e.shift_lines(up)
+        .Twice => e.twice()
+        .All => { e.all(); stay = true }
+        .Copy => { copied = .Some(e.take(false)); stay = true }
+        .Cut => copied = .Some(e.take(true))
+        .Undo => e.undo()
+        .Redo => e.redo()
+        .Press(p, clicks, hold) => { e.click(p, clicks, hold); stay = true }
+        .Drag(p, pull) => { e.caret = p; e.scroll_y += pull; stay = true }
+        .Wheel(dx, dy) => { e.scroll_y += dy; if e.wrap == 0 { e.scroll_x = std.num.max<f32>(e.scroll_x + dx, 0.0) }; stay = true }
+        .Paste | .Focus(_) | .Release => stay = true
+    }
+    if !stay { follow(mut e, shape, w, h) }
+    bound(mut e, shape, code, h)
+    (e.rev != was, copied)
+}
+
+pub fn State.pasted(mut s: State, b: Box, text: str, mut c: ui.Cmds<Msg>) {
+    match b { .Code => s.code.paste(text), .Note => s.note.paste(text), .Input => s.input.paste(text), .Output => s.output.paste(text) }
+    let shape = s.shape(b)
+    if b is .Code { follow(mut s.code, shape, s.right_w(), s.code_h() - BAR * 2.0 - 26.0) }
+    if b is .Input | .Output { s.keep_case(); s.cases_kept = false }
+    c.after(std.time.millis(400), .Saved(0))
+}
+
+priv fn State.help_at(s: State, id: i64) -> Option<u64> { for i in 0..s.helps.len() { if s.helps[i].id == id { return .Some(i) } }; .None }
+
+pub fn State.use_fix(mut s: State, id: i64) {
+    let .Some(i) = s.help_at(id) else { return }
+    s.keep()
+    s.todo.push(.Put { lang: s.helps[i].lang.clone(), code: s.helps[i].code.clone() })
+    s.helps[i].state = "applied"
+    s.todo.push(.HelpState { id, state: "applied" })
+    s.marks = []
+    s.todo.push(.ClearMarks)
+    s.diff = 0
+}
+
+pub fn update(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>) {
+    match move m {
+        .Nothing | .Woke => ()
+        .Tick => {
+            if s.clock_down && s.clock_from > 0 && !s.clock_rang && s.clock_seconds() >= s.clock_limit * 60 {
+                s.clock_rang = true
+                s.clock_had = s.clock_limit * 60
+                s.clock_from = 0
+                s.todo.push(.Job { name: "bell" })
+                s.say("Time is up", mut c)
+            }
+        }
+        .Resized(w, h, focused) => {
+            s.win = ui.Size { w, h }
+            if focused != s.awake { if !focused { s.spend(); s.keep() }; s.awake = focused; s.since = s.now }
+        }
+        .Quit => { s.keep(); s.spend(); s.quit = true }
+        .Open(id) => { s.open(id); s.list = false; c.focus(code_id()) }
+        .Step(d) => {
+            let id = s.id()
+            for i in 0..s.entries.len() {
+                if s.entries[i].id != id { continue }
+                let to = i.to_i64() + d
+                if to >= 0 && to < s.entries.len().to_i64() { s.open(s.entries[to.to_u64()].id) }
+                break
+            }
+        }
+        .Random => {
+            // The next one that is not solved, a step away that no two moments share.
+            let n = s.entries.len()
+            if n > 0 {
+                let start = (s.now * 7919 % n.to_i64()).to_u64()
+                for d in 0..n { let e: view sanguine.store.Entry = s.entries[(start + d) % n]; if e.status < 2 && e.id != s.id() { let id = e.id; s.open(id); break } }
+            }
+        }
+        .Left(side) => {
+            s.left = side
+            if side is .Help { for i in 0..s.helps.len() { if s.helps[i].state == "new" { s.helps[i].state = "seen"; s.todo.push(.HelpState { id: s.helps[i].id, state: "seen" }) } } }
+            if s.full is .Code | .Low { s.full = .None } }
+        .Low(i) => { s.low = i; s.low_open = true }
+        .LowOpen => s.low_open = !s.low_open
+        .Edit(b, act, w, h) => s.edit(b, move act, w, h, mut c)
+        .Run(submit) => {
+            if s.problem is .None || s.busy() { return }
+            if s.cases.len() == 0 && !(submit && s.account != "" && s.has("remote")) { s.say("This problem talks to a judge, so only CSES can test it.", mut c); return }
+            s.keep()
+            s.todo.push(.Cases)
+            s.todo.push(.Run { submit })
+            s.result = 0
+            if s.full is .Code { s.full = .None }
+            if submit { s.left = .Submissions; s.submission = .None } else { s.low = 1; s.low_open = true }
+        }
+        .Lang(id) => { s.menu = .None; if id != s.lang { s.keep(); s.todo.push(.Lang { id }) } }
+        .Menu(which) => s.menu = if s.menu == which { .None } else { which }
+        .SplitX(at, done) => { s.split_x = std.num.max<f32>(std.num.min<f32>(at, 0.75), 0.22); s.dragging = !done; if done { s.todo.push(.Set { key: "split_x", value: "${(s.split_x * 1000.0).to_i64()}" }) } }
+        .SplitY(at, done) => {
+            s.dragging = !done
+            // Pulled all the way down, the lower card folds up.
+            if at > 0.93 { s.low_open = false } else { s.low_open = true; s.split_y = std.num.max<f32>(std.num.min<f32>(at, 0.86), 0.15) }
+            if done { s.todo.push(.Set { key: "split_y", value: "${(s.split_y * 1000.0).to_i64()}" }) }
+        }
+        .Full(f) => s.full = if s.full == f { .None } else { f }
+        .List(on) => {
+            s.list = on
+            s.menu = .None
+            if on {
+                s.query = ""
+                let all = s.listed()
+                for k in 0..all.len() { if all[k] >= 0 && s.entries[all[k].to_u64()].id == s.id() { s.list_y = std.num.max<f32>(k.to_f32() * LIST_ROW - 200.0, 0.0) } }
+                c.focus(ui.Id.root().child("root").child("slot").child("panel").child("search").child("query"))
+            }
+        }
+        .Search(q) => { s.query = q; s.list_y = 0.0 }
+        .Section(i) => { s.section = i; s.list_y = 0.0 }
+        .Status(i) => { s.status = i; s.list_y = 0.0 }
+        .ListWheel(dy, h) => {
+            let most = s.listed().len().to_f32() * LIST_ROW + 16.0 - h
+            s.list_y = std.num.max<f32>(std.num.min<f32>(s.list_y + dy, most), 0.0)
+        }
+        .Star(id) => {
+            for i in 0..s.entries.len() { if s.entries[i].id == id { s.entries[i].starred = !s.entries[i].starred; s.todo.push(.Star { id, on: s.entries[i].starred }) } }
+        }
+        .Settings(on) => { s.settings = on; s.menu = .None; s.list = false }
+        .Page(p) => s.page = p
+        .Connect => { s.page = .Agents; s.settings = true }
+        .Dark(on) => { s.dark = on; s.todo.push(.Set { key: "dark", value: if on { "1" } else { "0" } }) }
+        .CodeSize(d) => { s.code_size = std.num.max<i64>(std.num.min<i64>(s.code_size + d, 24), 10); s.todo.push(.Set { key: "code_size", value: "${s.code_size}" }) }
+        .Flag(name) => {
+            let on = !s.has(name)
+            if on { s.flags.push(name.clone()) } else { let rest: Vec<str> = []; for f in s.flags { if f != name { rest.push(f.clone()) } }; s.flags = rest }
+            s.todo.push(.Set { key: name, value: if on { "1" } else { "0" } })
+        }
+        .Case(i) => { s.keep_case(); s.show_case(i) }
+        .AddCase => { s.keep_case(); s.todo.push(.Cases); s.todo.push(.AddCase { input: s.input.text(), output: s.output.text() }) }
+        .DropCase(id) => { s.todo.push(.Cases); s.todo.push(.DropCase { id }) }
+        .Result(i) => s.result = i
+        .Submission(id) => { if id == 0 { s.submission = .None } else { s.todo.push(.Submission { id }) } }
+        .TakeCode => {
+            if s.submission is .Some(r) {
+                let put: Todo = .Put { lang: r.lang.clone(), code: r.code.clone() }
+                s.keep()
+                s.todo.push(move put)
+                s.say("Back in the editor. Ctrl+Z undoes it.", mut c)
+            }
+        }
+        .Reveal(id) => {
+            let at: Option<u64> = .None
+            for i in 0..s.open_helps.len() { if s.open_helps[i] == id { at = .Some(i) } }
+            if at is .Some(i) { let _ = try s.open_helps.remove(i) } else { s.open_helps.push(id); s.todo.push(.HelpState { id, state: "seen" }); if s.help_at(id) is .Some(k) { if s.helps[k].state == "new" { s.helps[k].state = "seen" } } }
+        }
+        .Dismiss(id) => { if s.help_at(id) is .Some(i) { s.helps[i].state = "dismissed" }; s.todo.push(.HelpState { id, state: "dismissed" }); s.diff = 0 }
+        .UseFix(id) => { s.use_fix(id); s.say("The fix is in your editor. Ctrl+Z undoes it.", mut c) }
+        .Diff(id) => s.diff = id
+        .ClearMarks => { s.marks = []; s.todo.push(.ClearMarks) }
+        .DropMark(id) => { let rest: Vec<sanguine.store.Pointer> = []; for m in s.marks { if m.id != id { rest.push(m.clone()) } }; s.marks = rest; s.todo.push(.DropMark { id }) }
+        .JumpTo(line) => {
+            let at = std.num.min<u64>(std.num.max<i64>(line - 1, 0).to_u64(), s.code.lines.len() - 1)
+            s.code.caret = sanguine.editor.Pos { line: at, col: 0 }
+            s.code.anchor = s.code.caret
+            if s.full is .Left { s.full = .None }
+            let shape = s.shape(.Code)
+            s.code.scroll_y = std.num.max<f32>(at.to_f32() * shape.line - 120.0, 0.0)
+        }
+        .Tidy => s.code.tidy()
+        .Reset => { s.code.swap(sanguine.lang.of(s.lang).starter); s.marks = []; s.todo.push(.ClearMarks); s.keep(); s.say("Back to the starting code. Ctrl+Z undoes it.", mut c) }
+        .ClockMode(i) => { s.clock_down = i == 1; s.clock_had = 0; s.clock_from = 0; s.clock_rang = false }
+        .ClockGo => {
+            if s.clock_from > 0 { s.clock_had = s.clock_seconds(); s.clock_from = 0 } else {
+                if s.clock_rang { s.clock_had = 0; s.clock_rang = false }
+                s.clock_from = s.now
+            }
+        }
+        .ClockZero => { s.clock_had = 0; s.clock_from = 0; s.clock_rang = false }
+        .ClockLimit(d) => { s.clock_limit = std.num.max<i64>(std.num.min<i64>(s.clock_limit + d, 300), 5); s.clock_rang = false; s.todo.push(.Set { key: "clock_limit", value: "${s.clock_limit}" }) }
+        .CopyText(text, said) => { s.copied = .Some(text); s.say(said, mut c) }
+        .Sync => { s.sync = "0/400"; s.todo.push(.Job { name: "sync" }) }
+        .Login => { s.login = "waiting"; s.todo.push(.Set { key: "login", value: "waiting" }); s.todo.push(.Job { name: "login" }) }
+        .Logout => { s.account = ""; s.login = ""; s.todo.push(.Job { name: "logout" }) }
+        .StopLogin => { s.login = ""; s.todo.push(.Set { key: "login", value: "" }) }
+        .Remote(on) => { if on != s.has("remote") { update(mut s, .Flag("remote"), mut c) } }
+        .Link(url) => s.todo.push(.Link { url })
+        .Say(words) => s.say(words, mut c)
+        .Pasted(b, text) => s.pasted(b, text, mut c)
+        .First => { for i in s.listed() { if i >= 0 { let id = s.entries[i.to_u64()].id; s.open(id); s.list = false; c.focus(code_id()); break } } }
+        .Back => {
+            if s.diff != 0 { s.diff = 0 } else if s.menu != .None { s.menu = .None } else if s.settings { s.settings = false } else if s.list { s.list = false } else if s.full != .None { s.full = .None } else { return }
+            c.focus(code_id())
+        }
+        .ToastGone(n) => { if n == s.toast_n { s.toast = "" } }
+        .Saved(rev) => { if rev == 0 || rev == s.code.rev || rev == s.note.rev { s.keep() } }
+    }
+    s.fit()
+}

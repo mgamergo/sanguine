@@ -1,0 +1,140 @@
+/// Draws a problem statement. Every block is one node whose words are placed here, because a line
+/// mixes several fonts, raised digits and chips of code.
+namespace sanguine.statement
+
+priv const SIZE: f32 = 14.5
+priv const LINE: f32 = 24.0
+
+priv struct Piece { text: str, x: f32, y: f32, w: f32, look: sanguine.doc.Look, lift: i64 }
+
+priv fn font_of(look: sanguine.doc.Look, lift: i64) -> ui.Font {
+    let size = if lift != 0 { SIZE * 0.72 } else if look is .Code { 13.0 } else { SIZE }
+    ui.Font.sized(size, match look { .Plain => sanguine.paint.SANS, .Strong => sanguine.paint.BOLD, .Slant | .Math => sanguine.paint.SLANT, .Code => sanguine.paint.MONO })
+}
+
+/// Fills lines up to `w` and says how many there are. A word can have several pieces, which stay together.
+priv fn flow<M>(mut v: ui.View<M>, runs: Vec<sanguine.doc.Run>, w: f32, mut out: Vec<Piece>) -> u64 {
+    let x: f32 = 0.0
+    let row: u64 = 0
+    let word: Vec<Piece> = []
+    let wide: f32 = 0.0
+    let space = v.measure_text("n n", ui.Font.sized(SIZE, sanguine.paint.SANS)) - v.measure_text("nn", ui.Font.sized(SIZE, sanguine.paint.SANS))
+    for r in runs {
+        let font = font_of(r.look, r.lift)
+        let from: u64 = 0
+        let i: u64 = 0
+        let n = r.text.len()
+        while i <= n {
+            if i < n && std.text.byte(r.text, i) != 32 { i += 1; continue }
+            if i > from {
+                let bit = r.text[from..i].clone()
+                let pad: f32 = if r.look is .Code { 5.0 } else { 0.0 }
+                let bw = v.measure_text(bit, font) + pad * 2.0
+                word.push(Piece { text: bit, x: wide, y: 0.0, w: bw, look: r.look, lift: r.lift })
+                wide += bw
+            }
+            if i < n {
+                if word.len() > 0 {
+                    if x + wide > w && x > 0.0 { x = 0.0; row += 1 }
+                    for p in word { out.push(Piece { text: p.text.clone(), x: x + p.x, y: row.to_f32() * LINE, w: p.w, look: p.look, lift: p.lift }) }
+                    x += wide
+                    word = []
+                    wide = 0.0
+                }
+                if x > 0.0 { x += space }
+            }
+            i += 1
+            from = i
+        }
+    }
+    if word.len() > 0 {
+        if x + wide > w && x > 0.0 { x = 0.0; row += 1 }
+        for p in word { out.push(Piece { text: p.text.clone(), x: x + p.x, y: row.to_f32() * LINE, w: p.w, look: p.look, lift: p.lift }) }
+    }
+    row + 1
+}
+
+/// Runs of text in a box as wide as `w`. Hints use it too, with `backticks` turned into code.
+pub fn words<M>(mut v: ui.View<M>, t: sanguine.paint.Theme, key: str, runs: Vec<sanguine.doc.Run>, w: f32, ink: ui.Color) {
+    let pieces: Vec<Piece> = []
+    let rows = flow(mut v, runs, w, mut pieces)
+    v.col(key, ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(rows.to_f32() * LINE) }) { mut v =>
+        for p in pieces {
+            if p.look is .Code { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.x, p.y + 2.0, p.w, 20.0), fill: t.field, radius: 5.0, border_w: 1.0, border_color: t.line }) }
+        }
+        for p in pieces {
+            let font = font_of(p.look, p.lift)
+            let y = p.y + LINE * 0.5 - font.size_pt * 0.62 - if p.lift > 0 { 5.0 } else if p.lift < 0 { -4.0 } else { 0.0 }
+            let x = if p.look is .Code { p.x + 5.0 } else { p.x }
+            let _ = v.paint_text(p.text, ui.PaintText { at: ui.Rect.new(x, y, p.w + 20.0, LINE), color: ink, font })
+        }
+    }
+}
+
+/// Plain text from an agent or a person: `code` and **strong** are understood, the rest is as it is.
+pub fn marked(text: str) -> Vec<sanguine.doc.Run> {
+    let out: Vec<sanguine.doc.Run> = []
+    let look: sanguine.doc.Look = .Plain
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = std.text.byte(text, i)
+        let strong = b == 42 && i + 1 < text.len() && std.text.byte(text, i + 1) == 42 && !(look is .Code)
+        if b != 96 && !strong { i += 1; continue }
+        if i > from { out.push(sanguine.doc.Run { text: text[from..i].clone(), look }) }
+        look = if b == 96 { if look is .Code { .Plain } else { .Code } } else { if look is .Strong { .Plain } else { .Strong } }
+        i += if strong { 2 } else { 1 }
+        from = i
+    }
+    if from < text.len() { out.push(sanguine.doc.Run { text: text[from..text.len()].clone(), look }) }
+    out
+}
+
+/// Paragraphs of such text.
+pub fn prose<M>(mut v: ui.View<M>, t: sanguine.paint.Theme, key: str, text: str, w: f32, ink: ui.Color) {
+    v.col(key, ui.Box { w: sanguine.paint.pt(w), gap: 6.0 }) { mut v =>
+        let i: u64 = 0
+        for part in std.text.split(text, "\n") {
+            if std.text.trim(part) == "" { continue }
+            words(mut v, t, "p$i", marked(part), w, ink)
+            i += 1
+        }
+    }
+}
+
+/// The whole statement below its title.
+pub fn page(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, blocks: Vec<sanguine.doc.Block>, image: ui.ImageId, size: ui.Size, w: f32) {
+    for i in 0..blocks.len() {
+        let key = "b$i"
+        match blocks[i] {
+            .Head { text } => {
+                v.spacer("h$i", .Fill, sanguine.paint.pt(8.0))
+                sanguine.paint.text(mut v, key, text, 15.0, sanguine.paint.BOLD, t.ink)
+            }
+            .Para { runs } => {
+                let label = runs.len() == 1 && (runs[0].text == "Input:" || runs[0].text == "Output:")
+                if label { sanguine.paint.text(mut v, key, std.text.replace(runs[0].text, ":", ""), 12.0, sanguine.paint.MEDIUM, t.dim) }
+                else { words(mut v, t, key, runs, w, if t.dark { sanguine.paint.rgb(0xdcd7d5) } else { t.ink }) }
+            }
+            .Item { runs, mark } => v.row(key, ui.Box { w: sanguine.paint.pt(w) }) { mut v =>
+                v.row("mark", ui.Box { w: sanguine.paint.pt(22.0), h: sanguine.paint.pt(LINE), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => sanguine.paint.text(mut v, "sign", mark, 14.0, sanguine.paint.SANS, t.dim) }
+                words(mut v, t, "text", runs, w - 24.0, if t.dark { sanguine.paint.rgb(0xdcd7d5) } else { t.ink })
+            }
+            .Pre { text } => sample(mut v, t, key, text, w)
+            .Picture { src } => {
+                if !image.is_none() { v.image(key, size, image) }
+                else { sanguine.paint.button(mut v, t, key, sanguine.icon.EXTERNAL_LINK, "See the picture on CSES", .Soft, .Link("https://cses.fi$src")) }
+            }
+        }
+    }
+}
+
+/// An example, which goes to the clipboard with a click.
+pub fn sample(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, key: str, text: str, w: f32) {
+    v.stack(key, ui.Box { w: sanguine.paint.pt(w) }) { mut v =>
+        sanguine.board.still(mut v, t, "text", text, "", 13.0, w, 40)
+        v.row("over", ui.Box { justify: .End, pad: ui.Insets.all(4.0) }) { mut v =>
+            sanguine.paint.tap(mut v, t, "copy", sanguine.icon.COPY, "Copy", t.dim, false, .CopyText(text.clone(), "Copied"))
+        }
+    }
+}

@@ -1,0 +1,77 @@
+/// The system's SQLite, as little of it as Sanguine needs.
+namespace sanguine.sql
+
+pub struct Error { pub why: str }
+
+pub struct Database { priv handle: i64 }
+
+pub enum Val { Int(i64), Text(str) }
+
+/// All the rows of an answer. `at` says where each cell starts in `data`.
+pub struct Rows { priv data: std.bytes.Bytes, priv at: Vec<u64>, priv rows: u64 }
+
+pub fn open(file: str) -> Database needs { sanguine.native.Sys } fails { Error } {
+    let handle = sanguine.native.Sys.sql_open(std.bytes.of_str(file).view_of())
+    if handle == 0 { fail Error { why: "could not open $file" } }
+    Database { handle }
+}
+
+pub fn Database.close(move db: Database) needs { sanguine.native.Sys } { let _ = sanguine.native.Sys.sql_close(db.handle) }
+
+pub fn Database.last_id(db: Database) -> i64 needs { sanguine.native.Sys } { sanguine.native.Sys.sql_id(db.handle) }
+
+priv fn put(mut out: Vec<u8>, n: i64) { let left: u64 = if n < 0 { ~(-(n + 1)).to_u64() } else { n.to_u64() }; for _ in 0..8 { out.push((left & 255).to_u8()); left = left >> 8 } }
+
+priv fn num(b: [u8], at: u64) -> i64 {
+    let n: u64 = 0
+    for k in 0..8 { n = n << 8 | b[at + 7 - k].to_u64() }
+    if n >> 63 == 1 { -(~n).to_i64() - 1 } else { n.to_i64() }
+}
+
+pub fn Database.run(mut db: Database, sql: str, values: Vec<Val> = []) -> Rows needs { sanguine.native.Sys } fails { Error } {
+    let spec: Vec<u8> = std.bytes.of_str(sql)
+    spec.push(0u8)
+    for v in values {
+        match v {
+            .Int(n) => { spec.push(105u8); put(mut spec, n) }
+            .Text(t) => { spec.push(116u8); put(mut spec, t.len().to_i64()); spec.push_bytes(std.bytes.of_str(t)) }
+        }
+    }
+    let size = sanguine.native.Sys.sql_run(db.handle, spec.view_of())
+    let data = std.bytes.Bytes.zeroed((if size < 0 { -size - 1 } else { size }).to_u64())
+    let _ = sanguine.native.Sys.sql_take(db.handle, mut data.slice_mut(0, data.len()))
+    if size < 0 { fail Error { why: std.text.from_utf8_lossy(data.view_of()) } }
+    let at: Vec<u64> = []
+    let rows: u64 = 0
+    let i: u64 = 0
+    {
+        let b = data.view_of()
+        while i < b.len {
+            match b[i] {
+                114 => { rows += 1; i += 1 }
+                110 => { at.push(i); i += 1 }
+                105 => { at.push(i); i += 9 }
+                _ => { at.push(i); i += 9 + num(b, i + 1).to_u64() }
+            }
+        }
+    }
+    Rows { data, at, rows }
+}
+
+pub fn Rows.len(r: Rows) -> u64 { r.rows }
+pub fn Rows.is_empty(r: Rows) -> bool { r.rows == 0 }
+
+priv fn Rows.cell(r: Rows, row: u64, col: u64) -> Option<u64> { if row < r.rows { .Some(r.at[row * (r.at.len() / r.rows) + col]) } else { .None } }
+
+pub fn Rows.text(r: Rows, row: u64, col: u64) -> str {
+    let .Some(i) = r.cell(row, col) else { return "" }
+    let b = r.data.view_of()
+    if b[i] != 116 { return "" }
+    std.text.from_utf8_lossy(b[i + 9..i + 9 + num(b, i + 1).to_u64()])
+}
+
+pub fn Rows.int(r: Rows, row: u64, col: u64) -> i64 {
+    let .Some(i) = r.cell(row, col) else { return 0 }
+    let b = r.data.view_of()
+    if b[i] == 105 { num(b, i + 1) } else { 0 }
+}

@@ -1,0 +1,183 @@
+/// Colours, type and the small parts every view is made of.
+namespace sanguine.paint
+
+pub const SANS: u8 = 16
+pub const MEDIUM: u8 = 17
+pub const BOLD: u8 = 18
+pub const SLANT: u8 = 19
+pub const MONO: u8 = 20
+pub const MONO_BOLD: u8 = 21
+pub const ICONS: u8 = 22
+
+pub const FONTS: [(u8, str); 7] = [
+    (16, "Inter-Regular.ttf"), (17, "Inter-Medium.ttf"), (18, "Inter-SemiBold.ttf"), (19, "Inter-Italic.ttf"),
+    (20, "JetBrainsMono-Regular.ttf"), (21, "JetBrainsMono-Bold.ttf"), (22, "lucide.ttf"),
+]
+
+/// One character of JetBrains Mono is this wide at one point.
+pub const ADVANCE: f32 = 0.6
+
+@derive(Copy)
+pub struct Theme {
+    pub dark: bool
+    pub ground: ui.Color
+    pub card: ui.Color
+    pub strip: ui.Color
+    pub float: ui.Color
+    pub line: ui.Color
+    pub hover: ui.Color
+    pub field: ui.Color
+    pub ink: ui.Color
+    pub mid: ui.Color
+    pub dim: ui.Color
+    pub blood: ui.Color
+    pub green: ui.Color
+    pub amber: ui.Color
+    pub blue: ui.Color
+    pub violet: ui.Color
+    pub teal: ui.Color
+    pub select: ui.Color
+}
+
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+/// A thin layer of a colour. Light is added in linear space, so on a dark ground the same share looks stronger.
+pub fn Theme.veil(t: Theme, c: ui.Color, a: f32) -> ui.Color { c.with_alpha(if t.dark { a * 0.4 } else { std.num.min<f32>(a * 1.7, 1.0) }) }
+
+pub fn theme(dark: bool) -> Theme {
+    if dark {
+        Theme {
+            dark, ground: rgb(0x0f0e0e), card: rgb(0x1e1d1d), strip: rgb(0x272525), float: rgb(0x2a2828), line: rgb(0x363333), hover: ui.Color.from_rgb(0xffffff, 0.028), field: rgb(0x2a2828),
+            ink: rgb(0xf3f1f0), mid: rgb(0xb0aaa8), dim: rgb(0x7d7674), blood: rgb(0xe5484d), green: rgb(0x2fbf71), amber: rgb(0xf5a524), blue: rgb(0x4ea1f7), violet: rgb(0xb18cf5), teal: rgb(0x35c4bb), select: ui.Color.from_rgb(0xe5484d, 0.18)
+        }
+    } else {
+        Theme {
+            dark, ground: rgb(0xeeebea), card: rgb(0xffffff), strip: rgb(0xfaf8f7), float: rgb(0xffffff), line: rgb(0xe2dddb), hover: ui.Color.from_rgb(0x000000, 0.12), field: rgb(0xf4f1f0),
+            ink: rgb(0x201c1b), mid: rgb(0x635c5a), dim: rgb(0x958d8a), blood: rgb(0xcd2b31), green: rgb(0x168a4a), amber: rgb(0xb86e00), blue: rgb(0x1a6fd0), violet: rgb(0x7a4fd0), teal: rgb(0x0b8a82), select: ui.Color.from_rgb(0xe5484d, 0.20)
+        }
+    }
+}
+
+pub fn pt(n: f32) -> ui.Sizing { ui.Sizing.Fixed { pt: n } }
+
+pub fn ink<M>(mut v: ui.View<M>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, face) })
+}
+
+pub fn text<M>(mut v: ui.View<M>, key: str, words: str, size: f32, face: u8, color: ui.Color) {
+    let look = ink(mut v, size, face, color)
+    v.text(key, words, look)
+}
+
+pub fn icon<M>(mut v: ui.View<M>, key: str, sign: str, size: f32, color: ui.Color) {
+    let look = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, ICONS), text_align: .Some(.Center) })
+    v.text_box(key, sign, pt(size + 2.0), .Hug, look)
+}
+
+pub fn gap<M>(mut v: ui.View<M>) { v.spacer("push", .Fill, pt(1.0)) }
+
+pub fn rule<M>(mut v: ui.View<M>, key: str, t: Theme, h: f32) {
+    let look = v.style(ui.Style { bg: .Some(t.line) })
+    v.rect(key, ui.Box { w: pt(1.0), h: pt(h), style: look })
+}
+
+pub fn across<M>(mut v: ui.View<M>, key: str, t: Theme) {
+    let look = v.style(ui.Style { bg: .Some(t.line) })
+    v.rect(key, ui.Box { h: pt(1.0), style: look })
+}
+
+/// A square button with only an icon.
+pub fn tap<M: std.Clone + std.Storable>(mut v: ui.View<M>, t: Theme, key: str, sign: str, label: str, color: ui.Color, on: bool, move msg: M) {
+    let look = v.style(ui.Style { bg: if on { .Some(t.hover) } else { .None }, hover_bg: .Some(t.hover), radius: 6.0 })
+    v.row(key, ui.Box { w: pt(30.0), h: pt(30.0), align: .Center, justify: .Center, style: look }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        icon(mut v, "sign", sign, 16.0, color)
+    }
+}
+
+pub enum Weight { Quiet, Soft, Strong, Good }
+
+pub fn button<M: std.Clone + std.Storable>(mut v: ui.View<M>, t: Theme, key: str, sign: str, label: str, weight: Weight, move msg: M) {
+    let (bg, over, color): (Option<ui.Color>, ui.Color, ui.Color) = match weight {
+        .Quiet => (.None, t.hover, t.mid)
+        .Soft => (.Some(t.hover), t.veil(t.ink, 0.13), t.ink)
+        .Strong => (.Some(t.blood), t.blood.with_alpha(0.85), rgb(0xffffff))
+        .Good => (.Some(t.veil(t.green, 0.22)), t.veil(t.green, 0.34), t.green)
+    }
+    let look = v.style(ui.Style { bg, hover_bg: .Some(over), radius: 6.0 })
+    v.row(key, ui.Box { w: .Hug, h: pt(30.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(11.0, 0.0), style: look }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        if sign != "" { icon(mut v, "sign", sign, 14.0, color) }
+        text(mut v, "label", label, 13.0, MEDIUM, color)
+    }
+}
+
+pub fn pill<M>(mut v: ui.View<M>, t: Theme, key: str, sign: str, label: str, color: ui.Color) {
+    let look = v.style(ui.Style { bg: .Some(if t.dark { t.veil(color, 0.12) } else { t.veil(color, 0.11) }), radius: 11.0 })
+    v.row(key, ui.Box { w: .Hug, h: pt(22.0), align: .Center, gap: 5.0, pad: ui.Insets.xy(9.0, 0.0), style: look }) { mut v =>
+        if sign != "" { icon(mut v, "sign", sign, 12.0, color) }
+        text(mut v, "label", label, 12.0, MEDIUM, color)
+    }
+}
+
+/// An on and off switch whose knob slides.
+pub fn toggle<M: std.Clone + std.Storable>(mut v: ui.View<M>, t: Theme, key: str, label: str, on: bool, move msg: M) {
+    let track = v.style(ui.Style { bg: .Some(if on { t.blood } else { t.veil(t.ink, 0.18) }), radius: 10.0 })
+    v.row(key, ui.Box { w: pt(36.0), h: pt(20.0), align: .Center, pad: ui.Insets.xy(2.0, 0.0), style: track }) { mut v =>
+        v.on_click(move msg)
+        v.describe_switch(on)
+        v.describe_label(label)
+        let x = v.spring("knob", if on { 16.0 } else { 0.0 }, motion.SNAP)
+        v.spacer("room", pt(x), pt(1.0))
+        let knob = v.style(ui.Style { bg: .Some(rgb(0xffffff)), radius: 8.0 })
+        v.rect("dot", ui.Box { w: pt(16.0), h: pt(16.0), style: knob })
+    }
+}
+
+/// A row of choices of which one is taken. The mark slides to the one that is.
+pub fn segments<M: std.Clone + std.Storable>(mut v: ui.View<M>, t: Theme, key: str, names: [str], at: u64, each: f32, pick: |u64| -> M) {
+    let track = v.style(ui.Style { bg: .Some(t.field), radius: 7.0 })
+    let mark = v.style(ui.Style { bg: .Some(if t.dark { rgb(0x45403f) } else { rgb(0xffffff) }), radius: 5.0, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.12 })
+    v.stack(key, ui.Box { w: pt(each * names.len().to_f32() + 6.0), h: pt(30.0), style: track }) { mut v =>
+        let x = v.spring("mark", at.to_f32() * each, motion.SNAP)
+        v.row("under", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+            v.spacer("room", pt(x), pt(1.0))
+            v.rect("mark", ui.Box { w: pt(each), h: pt(24.0), style: mark })
+        }
+        v.row("names", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(3.0, 0.0) }) { mut v =>
+            for i in 0..names.len() {
+                v.row_ix(i, ui.Box { w: pt(each), h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(pick(i))
+                    text(mut v, "name", names[i], 12.5, MEDIUM, if i == at { t.ink } else { t.mid })
+                }
+            }
+        }
+    }
+}
+
+pub fn verdict(v: str) -> str {
+    match v {
+        "AC" => "Accepted", "WA" => "Wrong Answer", "TLE" => "Time Limit Exceeded", "MLE" => "Memory Limit Exceeded", "OLE" => "Output Limit Exceeded", "RE" => "Runtime Error", "CE" => "Compile Error"
+        "RAN" => "Finished", "ALT" => "Differs From Example", "FAIL" => "Not Finished"
+        _ => v.clone()
+    }
+}
+pub fn verdict_color(t: Theme, v: str) -> ui.Color { match v { "AC" => t.green, "RAN" => t.blue, "ALT" => t.amber, "FAIL" => t.amber, "" => t.dim, _ => t.blood } }
+
+pub fn memory(kb: i64) -> str {
+    let tenth = kb * 10 / 1024
+    if tenth >= 1000 { "${tenth / 10} MB" } else { "${tenth / 10}.${tenth % 10} MB" }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn clock(seconds: i64) -> str {
+    let h = seconds / 3600
+    if h > 0 { "$h:${two(seconds / 60 % 60)}:${two(seconds % 60)}" } else { "${two(seconds / 60)}:${two(seconds % 60)}" }
+}
+
+pub fn ago(now: i64, then: i64) -> str {
+    let d = std.num.max<i64>(now - then, 0)
+    if d < 60 { "just now" } else if d < 3600 { "${d / 60} min ago" } else if d < 86_400 { "${d / 3600} h ago" } else { let n = d / 86_400; if n == 1 { "yesterday" } else { "$n days ago" } }
+}

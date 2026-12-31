@@ -1,0 +1,26 @@
+/// Builds the bundled problem set from a folder of saved CSES pages. Only `bin/pack` runs this, it is not in the app.
+namespace sanguine.pack
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let all = sanguine.cses.read_list(std.sys.Fs.read_text(args[0])?)
+    let out: Vec<sanguine.cses.Packed> = []
+    for l in all {
+        let page = std.sys.Fs.read_text("${args[1]}/${l.id}.html")?
+        match sanguine.cses.read_page(l, page) { .Some(p) => out.push(p), .None => say("no statement: ${l.id} ${l.title}") }
+    }
+    let samples: u64 = 0
+    for p in out {
+        let n = sanguine.cses.samples(sanguine.doc.read(p.html)).len()
+        if n == 0 { say("no samples: ${p.id} ${p.title}") }
+        samples += n
+    }
+    if args.len() > 4 { for p in out { if "${p.id}" == args[4] { say(sanguine.doc.plain(sanguine.doc.read(p.html))) } } }
+    let count = out.len()
+    let text = std.json.encode(sanguine.cses.Pack { date: args[3].clone(), problems: out })
+    std.sys.Fs.write(args[2], std.bytes.of_str(text))?
+    say("$count problems, $samples samples, ${text.len()} bytes")
+    0
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }

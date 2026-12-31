@@ -1,0 +1,126 @@
+/// Runs a solution against the saved cases in a process of its own, so the window never waits for it.
+namespace sanguine.judge
+
+priv const OUTPUT_LIMIT: u64 = 262_144
+
+/// A folder of this process alone, for files that nobody needs afterwards.
+pub fn scratch(name: str) -> str needs { std.sys.Env } { "${cache_dir()}/$name-${std.os.current_pid()}" }
+
+priv fn cache_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(d) { if d != "" { return "$d/sanguine" } }
+    "${std.sys.Env.var("HOME") ?? "."}/.cache/sanguine"
+}
+
+/// Compares the way CSES does: the words count and the space between them does not.
+pub fn same(a: [u8], b: [u8]) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    loop {
+        while i < a.len() && a[i] <= 32 { i += 1 }
+        while j < b.len() && b[j] <= 32 { j += 1 }
+        if i >= a.len() || j >= b.len() { return i >= a.len() && j >= b.len() }
+        while i < a.len() && j < b.len() {
+            let x = a[i]
+            let y = b[j]
+            if x <= 32 || y <= 32 { break }
+            if x != y { return false }
+            i += 1
+            j += 1
+        }
+        let more_a = i < a.len() && a[i] > 32
+        let more_b = j < b.len() && b[j] > 32
+        if more_a || more_b { return false }
+    }
+}
+
+/// Whether the statement lets a solution print any of several answers. Then a different answer proves nothing.
+pub fn many_answers(html: str) -> bool {
+    for sign in ["any of them", "any valid", "print any", "can print any", "any solution", "any order", "several solutions", "any such"] {
+        if std.text.contains(html, sign) { return true }
+    }
+    false
+}
+
+priv fn read(path: str) -> Vec<u8> needs { std.sys.Fs } { (try std.sys.Fs.read(path)).ok() ?? [] }
+
+priv fn head(bytes: [u8], limit: u64) -> str {
+    let n = std.num.min<u64>(bytes.len(), limit)
+    let text = std.text.from_utf8_lossy(bytes[0..n])
+    if bytes.len() > limit { std.text.push(mut text, "\n… cut off after ${limit / 1024} KB") }
+    text
+}
+
+priv fn signal_name(code: u64) -> str {
+    match code { 11 => "Segmentation fault", 6 => "Aborted", 8 => "Division by zero", 9 => "Killed", 25 => "Too much output", 7 => "Bus error", _ => "Signal $code" }
+}
+
+priv fn save(mut db: sanguine.sql.Database, r: sanguine.store.Run) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    sanguine.store.save_run(mut db, r)?
+    sanguine.store.bump(mut db)?
+}
+
+/// `trial` is a run by an agent, which leaves no trace in the person's progress.
+pub fn run(mut db: sanguine.sql.Database, id: i64, trial: bool = false) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } fails { sanguine.sql.Error, std.sys.IoError } {
+    let .Some(r) = sanguine.store.run(mut db, id)? else { return }
+    let .Some(p) = sanguine.store.problem(mut db, r.problem)? else { return }
+    let l = sanguine.lang.of(r.lang)
+    let dir = scratch("run")
+    std.sys.Fs.make_dir_all(dir)?
+    defer std.sys.Fs.remove_tree(dir) catch { _ => () }
+    std.sys.Fs.write("$dir/${l.file}", std.bytes.of_str(r.code))?
+    std.sys.Fs.write("$dir/none", [])?
+
+    if l.build.len() > 0 {
+        r.state = "compiling"
+        save(mut db, r)?
+        let built = sanguine.native.run(dir, "$dir/none", "$dir/build.out", "$dir/build.err", l.build, 30_000, 0)
+        if !(built.ending is .Fine) {
+            r.state = "done"
+            r.verdict = "CE"
+            r.message = if built.ending is .Missing { "${l.name} needs ${l.build[0]}, which is not installed." } else if built.ending is .Late { "The compiler took longer than 30 seconds." } else { std.text.trim(std.text.concat(head(read("$dir/build.err"), 16_384), head(read("$dir/build.out"), 4_096))) }
+            save(mut db, r)?
+            return
+        }
+    }
+    let cases = sanguine.store.cases(mut db, r.problem)?
+    r.state = "running"
+    r.total = cases.len().to_i64()
+    save(mut db, r)?
+
+    let loose = many_answers(p.html)
+    let worst = "AC"
+    let compared = false
+    let limit = p.memory_mb.to_u64() * 1024
+    for i in 0..cases.len() {
+        let c = cases[i]
+        std.sys.Fs.write("$dir/in", std.bytes.of_str(c.input))?
+        let cap = if l.hard_cap { p.memory_mb.to_u64() + 64 } else { 0 }
+        let ran = sanguine.native.run(dir, "$dir/in", "$dir/out", "$dir/err", l.run, p.time_ms.to_u64(), cap, p.memory_mb.to_u64())
+        let whole = read("$dir/out")
+        let output = head(whole, OUTPUT_LIMIT)
+        let errors = head(read("$dir/err"), 16_384)
+        let over = ran.peak_kb > limit || !(ran.ending is .Fine) && (std.text.contains(errors, "bad_alloc") || std.text.contains(errors, "MemoryError") || std.text.contains(errors, "OutOfMemoryError") || std.text.contains(errors, "memory allocation of"))
+        let verdict = match ran.ending {
+            .Fine => if over { "MLE" } else if c.output == "" { "RAN" } else if same(whole, std.bytes.of_str(c.output)) { "AC" } else if loose { "ALT" } else { "WA" }
+            .Late => "TLE"
+            .Missing => "RE"
+            .Broken => "RE"
+            .Signal => { if errors == "" { errors = signal_name(ran.code) } else { errors = "${signal_name(ran.code)}\n$errors" }; if over { "MLE" } else { "RE" } }
+            .Failed => { errors = "Exit code ${ran.code}\n$errors"; if over { "MLE" } else { "RE" } }
+        }
+        if ran.ending is .Missing { errors = "${l.name} needs ${l.run[0]}, which is not installed." }
+        if verdict == "AC" || verdict == "RAN" { r.passed += 1 }
+        if verdict != "RAN" { compared = true }
+        if (worst == "AC" || worst == "ALT") && verdict != "AC" && verdict != "RAN" && !(worst == "ALT" && verdict == "ALT") { worst = verdict.clone() }
+        r.time_ms = std.num.max<i64>(r.time_ms, ran.cpu_ms.to_i64())
+        r.memory_kb = std.num.max<i64>(r.memory_kb, ran.peak_kb.to_i64())
+        sanguine.store.put_run_case(mut db, id, sanguine.store.RunCase { no: i.to_i64() + 1, input: c.input.clone(), expected: c.output.clone(), output, stderr: errors, verdict, time_ms: ran.cpu_ms.to_i64(), memory_kb: ran.peak_kb.to_i64() })?
+        save(mut db, r)?
+    }
+    r.state = "done"
+    // Without an answer to compare with, finishing proves nothing.
+    r.verdict = if compared { worst } else { "RAN" }
+    // Passing the tests that are here is a good sign and not yet what CSES says, so it is a step of its own.
+    if !trial { sanguine.store.reached(mut db, r.problem, if r.submit && r.verdict == "AC" { 2 } else { 1 })? }
+    save(mut db, r)?
+}

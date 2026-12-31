@@ -1,0 +1,45 @@
+/// The few things that need the system directly: measured runs, background copies of this program, and the wait for changes.
+namespace sanguine.native
+
+pub extern service Sys {
+    fn run(spec: [u8], limit_ms: u64, data_mb: u64, rss_mb: u64, mut out: [u64]) -> i64 = "sg_run";
+    fn start() -> i64 = "sg_start";
+    fn again(spec: [u8]) -> i64 = "sg_again";
+    fn open(url: [u8]) -> i64 = "sg_open";
+    fn watch(dir: [u8]) -> i64 = "sg_watch";
+    fn drain(fd: i64) -> i64 = "sg_drain";
+    fn sql_open(path: [u8]) -> i64 = "sg_sql_open";
+    fn sql_run(db: i64, spec: [u8]) -> i64 = "sg_sql_run";
+    fn sql_take(db: i64, mut out: [u8]) -> i64 = "sg_sql_take";
+    fn sql_id(db: i64) -> i64 = "sg_sql_id";
+    fn sql_close(db: i64) -> i64 = "sg_sql_close";
+}
+
+@derive(Copy, Eq)
+pub enum Ending { Fine, Signal, Late, Missing, Failed, Broken }
+
+@derive(Copy)
+pub struct Ran { pub ending: Ending, pub code: u64, pub cpu_ms: u64, pub wall_ms: u64, pub peak_kb: u64 }
+
+priv fn joined(parts: [str]) -> str {
+    let out = ""
+    for p in parts { std.text.push(mut out, p); std.text.push(mut out, "\0") }
+    out
+}
+
+pub fn run(dir: str, input: str, output: str, errors: str, argv: [str], limit_ms: u64, data_mb: u64, rss_mb: u64 = 0) -> Ran needs { Sys } {
+    let spec = joined([dir.clone(), input.clone(), output.clone(), errors.clone()])
+    std.text.push(mut spec, joined(argv))
+    let out: [u64; 5] = [0; 5]
+    let ok = Sys.run(std.bytes.of_str(spec).view_of(), limit_ms, data_mb, rss_mb, mut out)
+    let ending: Ending = if ok != 0 { .Broken } else {
+        match out[0] { 0 => .Fine, 1 => .Signal, 2 => .Late, 3 => .Missing, _ => .Failed }
+    }
+    Ran { ending, code: out[1], cpu_ms: out[2], wall_ms: out[3], peak_kb: out[4] }
+}
+
+pub fn start() needs { Sys } { let _ = Sys.start() }
+pub fn again(args: [str]) -> bool needs { Sys } { Sys.again(std.bytes.of_str(joined(args)).view_of()) == 0 }
+pub fn open(url: str) needs { Sys } { if std.text.starts_with(url, "https://cses.fi/") { let _ = Sys.open(std.bytes.of_str(url).view_of()) } }
+pub fn watch(dir: str) -> i32 needs { Sys } { Sys.watch(std.bytes.of_str(dir).view_of()).to_i32() }
+pub fn drain(fd: i32) needs { Sys } { let _ = Sys.drain(fd.to_i64()) }

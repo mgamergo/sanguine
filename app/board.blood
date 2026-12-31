@@ -1,0 +1,203 @@
+/// Draws a text box as one node: selection, marks, line numbers and coloured text, for the rows in sight only.
+namespace sanguine.board
+
+priv fn tone_color(t: sanguine.paint.Theme, tone: syntax.Tone) -> ui.Color {
+    match tone {
+        .Keyword => t.blood
+        .StringLit => t.green
+        .Comment => t.dim
+        .Number | .Constant => t.amber
+        .Type => t.teal
+        .Function => t.blue
+        .Property | .Parameter => t.violet
+        .Operator | .Punctuation => t.mid
+        _ => t.ink
+    }
+}
+
+priv fn put<M>(mut v: ui.View<M>, words: str, x: f32, y: f32, shape: sanguine.state.Shape, color: ui.Color) {
+    let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(x, y + shape.line * 0.5 - shape.size * 0.66, 4000.0, shape.line), color, font: ui.Font.sized(shape.size, sanguine.paint.MONO) })
+}
+
+priv fn block<M>(mut v: ui.View<M>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill, radius })
+}
+
+/// Characters outside ASCII may come from another font with another width, so each gets its own cell.
+priv fn run<M>(mut v: ui.View<M>, l: str, from: u64, to: u64, first: u64, x0: f32, y: f32, shape: sanguine.state.Shape, color: ui.Color) {
+    let cell = sanguine.editor.cells(l, first, from)
+    let x = x0 + cell.to_f32() * shape.cell
+    if sanguine.editor.cells(l, from, to) == to - from { put(mut v, l[from..to], x, y, shape, color); return }
+    let at = from
+    while at < to {
+        let next = sanguine.editor.next_col(l, at)
+        put(mut v, l[at..next], x, y, shape, color)
+        x += shape.cell
+        at = next
+    }
+}
+
+/// Paints code or plain text into the open box. `marks` are lines with something to say, by line.
+pub fn rows<M>(mut v: ui.View<M>, t: sanguine.paint.Theme, e: view sanguine.editor.Editor, shape: sanguine.state.Shape, w: f32, h: f32, scroll: f32, focus: bool, numbers: bool, marks: Vec<(u64, u64, str)>) {
+    let first = ((scroll - shape.top) / shape.line).to_u64()
+    if scroll < shape.top { first = 0 }
+    let last = std.num.min<u64>(first + (h / shape.line).to_u64() + 2, e.rows.len())
+    let (a, b) = e.selection()
+    let x0 = shape.left - e.scroll_x
+    let y_of = shape.top - scroll
+    let (caret_row, caret_cell) = e.place(e.caret)
+
+    for (from, to, _) in marks {
+        let y = y_of + from.to_f32() * shape.line
+        block(mut v, 0.0, y, w, (to - from + 1).to_f32() * shape.line, t.veil(t.amber, 0.11), 0.0)
+        block(mut v, 0.0, y, 3.0, (to - from + 1).to_f32() * shape.line, t.amber, 0.0)
+    }
+    if focus && numbers && a == b { block(mut v, 0.0, y_of + caret_row.to_f32() * shape.line, w, shape.line, t.veil(t.ink, 0.04), 0.0) }
+    if a != b {
+        for i in first..last {
+            let r = e.rows[i]
+            if r.line < a.line || r.line > b.line { continue }
+            let from = if r.line == a.line { std.num.max<u64>(a.col, r.from) } else { r.from }
+            let to = if r.line == b.line { std.num.min<u64>(b.col, r.to) } else { r.to }
+            if from > r.to || to < r.from || to < from { continue }
+            let l: view str = e.lines[r.line]
+            let x = sanguine.editor.cells(l, r.from, from).to_f32() * shape.cell
+            // A line that goes on shows its end as half a cell.
+            let more = if r.line < b.line && r.to == l.len() { 0.5 } else { 0.0 }
+            let wide = (sanguine.editor.cells(l, from, to).to_f32() + more) * shape.cell
+            if wide > 0.0 { block(mut v, x0 + x, y_of + i.to_f32() * shape.line, wide, shape.line, t.select, 2.0) }
+        }
+    }
+    if focus && numbers && a == b {
+        if e.partner() is .Some((p, q)) {
+            for at in [p, q] {
+                let (row, cell) = e.place(at)
+                block(mut v, x0 + cell.to_f32() * shape.cell - 1.0, y_of + row.to_f32() * shape.line + 1.0, shape.cell + 2.0, shape.line - 2.0, t.veil(t.ink, 0.16), 3.0)
+            }
+        }
+    }
+    for i in first..last {
+        let r = e.rows[i]
+        let y = y_of + i.to_f32() * shape.line
+        let l: view str = e.lines[r.line]
+        if e.grammar == "" {
+            if r.to > r.from { run(mut v, l, r.from, r.to, r.from, x0, y, shape, t.ink) }
+        } else {
+            for s in e.tones[r.line] {
+                if s.tone is .Space { continue }
+                run(mut v, l, s.start, s.end, r.from, x0, y, shape, tone_color(t, s.tone))
+            }
+        }
+    }
+    for (from, to, message) in marks {
+        if message == "" { continue }
+        let l: view str = e.lines[from]
+        let y = y_of + from.to_f32() * shape.line
+        let x = x0 + (sanguine.editor.cells(l, 0, l.len()).to_f32() + 2.0) * shape.cell
+        let font = ui.Font.sized(12.5, sanguine.paint.MEDIUM)
+        let wide = v.measure_text(message, font)
+        block(mut v, x, y + 1.0, wide + 32.0, shape.line - 2.0, if t.dark { sanguine.paint.rgb(0x49361a) } else { sanguine.paint.rgb(0xfbe7c6) }, 5.0)
+        let _ = v.paint_text(sanguine.icon.LIGHTBULB, ui.PaintText { at: ui.Rect.new(x + 7.0, y + shape.line * 0.5 - 7.0, 20.0, 16.0), color: t.amber, font: ui.Font.sized(12.0, sanguine.paint.ICONS) })
+        let _ = v.paint_text(message, ui.PaintText { at: ui.Rect.new(x + 24.0, y + shape.line * 0.5 - 8.0, wide + 20.0, 16.0), color: if t.dark { sanguine.paint.rgb(0xffd99a) } else { sanguine.paint.rgb(0x7a4a00) }, font })
+    }
+    if numbers {
+        if e.scroll_x > 0.0 { block(mut v, 0.0, 0.0, shape.left - 6.0, h, t.card, 0.0) }
+        for (from, to, _) in marks { block(mut v, 0.0, y_of + from.to_f32() * shape.line, 3.0, (to - from + 1).to_f32() * shape.line, t.amber, 0.0) }
+        for i in first..last {
+            let line = e.rows[i].line
+            let label = "${line + 1}"
+            let x = shape.left - 14.0 - label.len().to_f32() * shape.cell
+            put(mut v, label, x, y_of + i.to_f32() * shape.line, shape, if focus && line == e.caret.line { t.mid } else { t.dim.with_alpha(0.75) })
+        }
+    }
+    if focus { block(mut v, x0 + caret_cell.to_f32() * shape.cell - 1.0, y_of + caret_row.to_f32() * shape.line + 2.0, 2.0, shape.line - 4.0, t.blood, 1.0) }
+}
+
+priv fn spot(e: view sanguine.editor.Editor, shape: sanguine.state.Shape, x: f32, y: f32) -> sanguine.editor.Pos {
+    let row = std.num.max<f32>((y - shape.top + e.scroll_y) / shape.line, 0.0).to_u64()
+    let cell = std.num.max<f32>((x - shape.left + e.scroll_x) / shape.cell + 0.5, 0.0).to_u64()
+    e.at(row, cell)
+}
+
+/// Turns a key into what it does to the text, or nothing when the key belongs to the window.
+priv fn key_act(k: ui.KeyIn, m: ui.Mods, single: bool) -> Option<sanguine.state.Act> {
+    let hold = m.shift
+    match k {
+        .Left => if m.opt { .None } else { .Some(.Go(if m.cmd { .WordLeft } else { .Left }, hold)) }
+        .Right => if m.opt { .None } else { .Some(.Go(if m.cmd { .WordRight } else { .Right }, hold)) }
+        .Up => if m.opt { .Some(.Shift(true)) } else { .Some(.Go(.Up, hold)) }
+        .Down => if m.opt { .Some(.Shift(false)) } else { .Some(.Go(.Down, hold)) }
+        .Home => .Some(.Go(if m.cmd { .Top } else { .Home }, hold))
+        .End => .Some(.Go(if m.cmd { .Bottom } else { .End }, hold))
+        .PageUp => .Some(.Go(.PageUp, hold))
+        .PageDown => .Some(.Go(.PageDown, hold))
+        .Enter => if m.cmd { .None } else { .Some(.Enter) }
+        .Backspace => .Some(.Erase(false, m.cmd))
+        .Delete => .Some(.Erase(true, m.cmd))
+        .Tab => if single { .None } else { .Some(.Indent(m.shift)) }
+        .Space => if m.cmd || m.opt || m.ctrl { .None } else { .Some(.Type(" ")) }
+        .Char { ch } => {
+            if !m.cmd || m.opt { return .None }
+            let low = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+            match low {
+                97 => .Some(.All)
+                99 => .Some(.Copy)
+                120 => .Some(.Cut)
+                118 => .Some(.Paste)
+                122 => .Some(if m.shift { .Redo } else { .Undo })
+                121 => .Some(.Redo)
+                47 => .Some(.Comment)
+                100 => .Some(.Twice)
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+/// A box somebody writes in.
+pub fn area(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, key: str, which: sanguine.state.Box, w: f32, h: f32, marks: Vec<(u64, u64, str)>, empty: str) {
+    let e: view sanguine.editor.Editor = s.box_of(which)
+    let shape = s.shape(which)
+    let focus = s.focus == .Some(which) && s.awake
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), style: clip }) { mut v =>
+        let scroll = v.spring("scroll", e.scroll_y, motion.SNAP)
+        v.col("ink", ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h) }) { mut v =>
+            rows(mut v, t, e, shape, w, h, scroll, focus, which is .Code, marks)
+            if e.empty() && empty != "" { put(mut v, empty, shape.left, shape.top, shape, t.dim) }
+            let all = e.rows.len().to_f32() * shape.line + shape.top * 2.0
+            if all > h {
+                let part = std.num.max<f32>(h * h / all, 24.0)
+                block(mut v, w - 7.0, std.num.min<f32>(scroll / (all - h), 1.0) * (h - part - 4.0) + 2.0, 4.0, part, t.veil(t.ink, 0.16), 2.0)
+            }
+        }
+        v.on_input { move ev =>
+            let x = ev.x
+            let y = ev.y
+            match ev.kind {
+                .Down { button, clicks } => if button is .Left { .Send(.Edit(which, .Press(spot(e, shape, x, y), clicks, ev.mods.shift), w, h)) } else { .Pass }
+                .Move => if s.held == .Some(which) { .Send(.Edit(which, .Drag(spot(e, shape, x, y), if y < 0.0 { y * 0.5 } else if y > h { (y - h) * 0.5 } else { 0.0 }), w, h)) } else { .Pass }
+                .Up { .. } | .Cancel => .Send(.Edit(which, .Release, w, h))
+                .Wheel { dx, dy, .. } => .Send(.Edit(which, .Wheel(if ev.mods.shift { dy } else { dx }, if ev.mods.shift { 0.0 } else { dy }), w, h))
+                .Key { key, .. } => match key_act(key, ev.mods, false) { .Some(act) => .Send(.Edit(which, move act, w, h)), .None => .Pass }
+                .Text { text } => if ev.mods.cmd { .Pass } else { .Send(.Edit(which, .Type(text.clone()), w, h)) }
+                .Focus => .Send(.Edit(which, .Focus(true), w, h))
+                .Blur => .Send(.Edit(which, .Focus(false), w, h))
+                _ => .Pass
+            }
+        }
+    }
+}
+
+/// Text to read and not to write, such as an old submission or the output of a run.
+pub fn still<M>(mut v: ui.View<M>, t: sanguine.paint.Theme, key: str, text: str, grammar: str, size: f32, w: f32, most: u64) {
+    let e = sanguine.editor.Editor.make(text, grammar)
+    let cell = size * sanguine.paint.ADVANCE
+    let shape = sanguine.state.Shape { size, line: (size * 1.55).round(), cell, left: 12.0, top: 8.0 }
+    e.set_wrap(std.num.max<u64>(((w - 24.0) / cell).to_u64(), 8))
+    e.lines_shown(most)
+    let h = e.rows.len().to_f32() * shape.line + 16.0
+    let look = v.style(ui.Style { bg: .Some(t.field), radius: 8.0, clip_children: true })
+    v.col(key, ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), style: look }) { mut v => rows(mut v, t, e, shape, w, h, 0.0, false, false, []) }
+}

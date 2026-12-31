@@ -1,0 +1,414 @@
+/// The window: what is drawn where, and the loop between the window, the database and the background jobs.
+namespace sanguine.window
+
+priv fn key(ch: str) -> ui.KeyIn { .Char { ch: std.bytes.of_str(ch)[0].to_u32() } }
+
+priv fn keys(mut v: ui.View<sanguine.state.Msg>, s: view sanguine.state.State) {
+    let ctrl = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    let alt = ui.Mods { opt: true }
+    v.key(key("'"), ctrl, .Run(false))
+    v.key(.Enter, ctrl, .Run(true))
+    v.key(key("p"), ctrl, .List(!s.list))
+    v.key(key(","), ctrl, .Settings(!s.settings))
+    v.key(key("m"), ctrl, .Full(.Code))
+    v.key(key("1"), ctrl, .Left(.Statement))
+    v.key(key("2"), ctrl, .Left(.Help))
+    v.key(key("3"), ctrl, .Left(.Submissions))
+    v.key(key("4"), ctrl, .Left(.Notes))
+    v.key(key("="), ctrl, .CodeSize(1))
+    v.key(key("+"), ctrl, .CodeSize(1))
+    v.key(key("-"), ctrl, .CodeSize(-1))
+    v.key(key("t"), both, .ClockGo)
+    v.key(key("f"), both, .Tidy)
+    v.key(.Right, alt, .Step(1))
+    v.key(.Left, alt, .Step(-1))
+    v.key(.Escape, ui.Mods {}, .Back)
+    if s.list { v.key(.Enter, ui.Mods {}, .First) }
+}
+
+/// The gap between two cards, which can be pulled.
+priv fn grip(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, name: str, w: f32, h: f32) {
+    let bar = v.style(ui.Style { hover_bg: .Some(t.blood), pressed_bg: .Some(t.blood), radius: 1.5 })
+    let wide = w > h
+    v.row(name, ui.Box { w: sanguine.paint.pt(w), h: sanguine.paint.pt(h), align: .Center, justify: .Center }) { mut v =>
+        v.rect("bar", ui.Box { w: sanguine.paint.pt(if wide { w - 24.0 } else { 3.0 }), h: sanguine.paint.pt(if wide { 3.0 } else { h - 24.0 }), style: bar })
+    }
+}
+
+pub fn draw(mut v: ui.View<sanguine.state.Msg>, s: view sanguine.state.State) {
+    let t = sanguine.paint.theme(s.dark)
+    let vp = v.vp()
+    let ground = v.style(ui.Style { bg: .Some(t.ground) })
+    v.stack("root", ui.Box { w: sanguine.paint.pt(vp.w), h: sanguine.paint.pt(vp.h), style: ground }) { mut v =>
+        sanguine.work.top(mut v, t, s)
+        let slide = if s.dragging { motion.INSTANT } else { motion.GLIDE }
+        let all = s.win.w - sanguine.state.GAP * 2.0
+        let tall = s.body_h()
+        let lw = v.spring("lw", s.left_w(), slide).round()
+        let ch = v.spring("ch", s.code_h(), slide).round()
+        let gx = std.num.max<f32>(std.num.min<f32>(sanguine.state.GAP, std.num.min<f32>(lw, all - lw)), 0.0)
+        let gy = std.num.max<f32>(std.num.min<f32>(sanguine.state.GAP, std.num.min<f32>(ch, tall - ch)), 0.0)
+        let rw = all - lw - gx
+        let below = tall - ch - gy
+        // A card on its way in or out keeps a width it can be read at, and its slot covers the rest.
+        let clip = v.style(ui.Style { clip_children: true })
+        v.row("cards", ui.Box { w: sanguine.paint.pt(vp.w), h: sanguine.paint.pt(vp.h), pad: ui.Insets { left: sanguine.state.GAP, top: sanguine.state.TOP, right: sanguine.state.GAP, bottom: sanguine.state.GAP } }) { mut v =>
+            if lw > 2.0 { v.row("slot", ui.Box { w: sanguine.paint.pt(lw), h: sanguine.paint.pt(tall), justify: .End, style: clip }) { mut v => sanguine.work.left(mut v, t, s, std.num.max<f32>(lw, sanguine.state.SLIM)) } }
+            if gx > 0.0 {
+                grip(mut v, t, "grip", gx, tall)
+                v.on_input { move ev => match ev.kind {
+                    .Down { .. } => .Send(.SplitX(s.split_x, false))
+                    .Move => if s.dragging { .Send(.SplitX((ev.x + ev.rect.x - sanguine.state.GAP * 1.5) / (all - sanguine.state.GAP), false)) } else { .Pass }
+                    .Up { .. } | .Cancel => .Send(.SplitX(s.split_x, true))
+                    _ => .Pass
+                } }
+            }
+            if rw > 2.0 { v.col("right", ui.Box { w: sanguine.paint.pt(rw), h: sanguine.paint.pt(tall), style: clip }) { mut v =>
+                let w = std.num.max<f32>(rw, sanguine.state.SLIM)
+                if ch > 2.0 { v.col("above", ui.Box { w: sanguine.paint.pt(rw), h: sanguine.paint.pt(ch), style: clip }) { mut v => sanguine.work.code(mut v, t, s, w, std.num.max<f32>(ch, 130.0)) } }
+                if gy > 0.0 {
+                    grip(mut v, t, "grip", rw, gy)
+                    v.on_input { move ev => match ev.kind {
+                        .Down { .. } => .Send(.SplitY(s.split_y, false))
+                        .Move => if s.dragging { .Send(.SplitY((ev.y + ev.rect.y - sanguine.state.TOP - sanguine.state.GAP * 0.5) / (tall - sanguine.state.GAP), false)) } else { .Pass }
+                        .Up { .. } | .Cancel => .Send(.SplitY(s.split_y, true))
+                        _ => .Pass
+                    } }
+                }
+                if below > 2.0 { v.col("below", ui.Box { w: sanguine.paint.pt(rw), h: sanguine.paint.pt(below), style: clip }) { mut v => sanguine.work.low(mut v, t, s, w, below) } }
+            } }
+        }
+        menus(mut v, t, s, sanguine.state.GAP + lw + gx)
+        sanguine.list.drawer(mut v, t, s)
+        if s.settings { sanguine.settings.open(mut v, t, s) }
+        if s.diff != 0 { sanguine.help.review(mut v, t, s) }
+        if s.toast != "" { toast(mut v, t, s) }
+        // Shortcuts belong to the topmost layer. Anywhere below, an open dialog would keep them from working.
+        let over = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.row("keys", ui.Box { w: sanguine.paint.pt(1.0), h: sanguine.paint.pt(1.0), style: over }) { mut v => keys(mut v, s) }
+    }
+}
+
+priv fn toast(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State) {
+    let float = v.style(ui.Style { fade_enter: true, fade_exit: true, enter_dy: 12.0, overlay: true, blocks_input: false })
+    let look = v.style(ui.Style { bg: .Some(t.ink), radius: 9.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.3, overlay: true, blocks_input: false })
+    v.col("toast${s.toast_n}", ui.Box { w: sanguine.paint.pt(s.win.w), h: sanguine.paint.pt(s.win.h), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 28.0 }, style: float }) { mut v =>
+        v.row("plate", ui.Box { w: .Hug, h: sanguine.paint.pt(38.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: look }) { mut v => sanguine.paint.text(mut v, "words", s.toast, 13.5, sanguine.paint.MEDIUM, t.card) }
+    }
+}
+
+/// A small card at a place in the window. A click beside it closes it.
+@inline
+priv fn popover(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, name: str, x: f32, y: f32, w: f32, body: |mut ui.View<sanguine.state.Msg>| -> ()) {
+    let vp = v.vp()
+    let over = v.style(ui.Style { overlay: true })
+    v.stack("$name-shade", ui.Box { w: sanguine.paint.pt(vp.w), h: sanguine.paint.pt(vp.h), style: over }) { mut v => v.on_click(.Menu(.None)) }
+    let float = v.style(ui.Style { fade_enter: true, fade_exit: true, enter_dy: -6.0, overlay: true })
+    let look = v.style(ui.Style { bg: .Some(t.float), border: .Some(t.line), border_w: 1.0, radius: 10.0, shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.3, overlay: true })
+    v.col("$name-place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: float }) { mut v =>
+        v.col(name, ui.Box { w: sanguine.paint.pt(w), h: .Hug, pad: ui.Insets.all(6.0), gap: 2.0, style: look }) { mut v => body(mut v) }
+    }
+}
+
+priv fn menus(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, x: f32) {
+    if s.menu is .Lang {
+        popover(mut v, t, "languages", x + 8.0, sanguine.state.TOP + sanguine.state.BAR + 32.0, 210.0) { mut v =>
+            for id in sanguine.lang.IDS {
+                let l = sanguine.lang.of(id)
+                let there = false
+                for x in s.tools { if x == l.id { there = true } }
+                let look = v.style(ui.Style { hover_bg: .Some(t.hover), radius: 6.0 })
+                v.row(l.id, ui.Box { h: sanguine.paint.pt(32.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: look }) { mut v =>
+                    v.on_click(.Lang(l.id.clone()))
+                    v.row("mark", ui.Box { w: sanguine.paint.pt(16.0), align: .Center }) { mut v => if l.id == s.lang { sanguine.paint.icon(mut v, "sign", sanguine.icon.CHECK, 14.0, t.blood) } }
+                    sanguine.paint.text(mut v, "name", l.name, 13.5, if l.id == s.lang { sanguine.paint.MEDIUM } else { sanguine.paint.SANS }, if there { t.ink } else { t.dim })
+                    sanguine.paint.gap(mut v)
+                    if !there { sanguine.paint.text(mut v, "gone", "Missing", 11.5, sanguine.paint.SANS, t.dim) }
+                }
+            }
+        }
+    }
+    if s.menu is .Timer {
+        popover(mut v, t, "timer", s.win.w - 264.0 - 12.0, sanguine.state.TOP - 4.0, 264.0) { mut v =>
+            v.col("in", ui.Box { pad: ui.Insets.all(8.0), gap: 12.0, align: .Center }) { mut v =>
+                sanguine.paint.segments(mut v, t, "mode", ["Stopwatch", "Countdown"], if s.clock_down { 1 } else { 0 }, 114.0) { i => .ClockMode(i) }
+                sanguine.paint.text(mut v, "time", sanguine.paint.clock(s.clock_shown()), 34.0, sanguine.paint.MONO, if s.clock_rang { t.blood } else { t.ink })
+                if s.clock_down && s.clock_seconds() == 0 {
+                    v.row("limit", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                        sanguine.paint.tap(mut v, t, "less", sanguine.icon.CHEVRON_LEFT, "Less", t.mid, false, .ClockLimit(-5))
+                        sanguine.paint.text(mut v, "words", "${s.clock_limit} minutes", 13.5, sanguine.paint.MEDIUM, t.mid)
+                        sanguine.paint.tap(mut v, t, "more", sanguine.icon.CHEVRON_RIGHT, "More", t.mid, false, .ClockLimit(5))
+                    }
+                }
+                v.row("do", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                    let going = s.clock_from > 0
+                    sanguine.paint.button(mut v, t, "go", if going { sanguine.icon.PAUSE } else { sanguine.icon.PLAY }, if going { "Pause" } else { "Start" }, .Strong, .ClockGo)
+                    if s.clock_seconds() > 0 { sanguine.paint.button(mut v, t, "zero", sanguine.icon.ROTATE_CCW, "Reset", .Soft, .ClockZero) }
+                }
+            }
+        }
+    }
+}
+
+// Between the state and the database
+
+/// A revision that no text reaches, for text whose last save failed.
+priv const NEVER: u64 = 18446744073709551615
+
+priv const FLAGS: [(str, str); 7] = [("autoclock", "0"), ("sound", "1"), ("remote", "1"), ("allow_hints", "1"), ("allow_marks", "1"), ("allow_fixes", "1"), ("fix_direct", "0")]
+
+priv fn number(s: str, other: i64) -> i64 { (try std.text.parse_i64(s)).ok() ?? other }
+
+/// Everything that holds for the whole app.
+priv fn load(mut s: sanguine.state.State, mut db: sanguine.sql.Database) needs { sanguine.native.Sys, std.sys.Env, std.sys.Fs } fails { sanguine.sql.Error } {
+    s.dark = sanguine.store.get(mut db, "dark", "1")? == "1"
+    s.code_size = number(sanguine.store.get(mut db, "code_size", "14")?, 14)
+    s.clock_limit = number(sanguine.store.get(mut db, "clock_limit", "30")?, 30)
+    s.split_x = number(sanguine.store.get(mut db, "split_x", "420")?, 420).to_f32() / 1000.0
+    s.split_y = number(sanguine.store.get(mut db, "split_y", "600")?, 600).to_f32() / 1000.0
+    for (name, usual) in FLAGS { if sanguine.store.get(mut db, name, usual)? == "1" { s.flags.push(name.clone()) } }
+    for id in sanguine.lang.IDS { if sanguine.lang.installed(sanguine.lang.of(id)) { s.tools.push(id.clone()) } }
+    outside(mut s, mut db)?
+    list(mut s, mut db)?
+}
+
+priv fn list(mut s: sanguine.state.State, mut db: sanguine.sql.Database) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    s.entries = sanguine.store.entries(mut db)?
+    s.sections = []
+    for e in s.entries { if s.sections.len() == 0 || s.sections[s.sections.len() - 1] != e.section { s.sections.push(e.section.clone()) } }
+    s.set_date = std.text.replace(sanguine.store.get(mut db, "set_date", "")?, "@", "")
+}
+
+/// What other processes write for the whole app.
+priv fn outside(mut s: sanguine.state.State, mut db: sanguine.sql.Database) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    s.rev = sanguine.store.rev(mut db)?
+    s.account = sanguine.store.get(mut db, "account", "")?
+    s.login = sanguine.store.get(mut db, "login", "")?
+    s.login_url = sanguine.store.get(mut db, "login_url", "")?
+    s.agent = sanguine.store.get(mut db, "agent", "")?
+    s.sync = sanguine.store.get(mut db, "sync", "")?
+}
+
+priv fn code(mut s: sanguine.state.State, mut db: sanguine.sql.Database, id: i64, lang: str) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    // Everything that can fail comes before the first change, so the old text never ends up under the new problem.
+    let l = sanguine.lang.of(lang)
+    sanguine.store.opened(mut db, id, l.id)?
+    let text = sanguine.store.draft(mut db, id, l.id)? ?? l.starter.clone()
+    let marks = sanguine.store.pointers(mut db, id, l.id)?
+    s.lang = l.id.clone()
+    s.code = sanguine.editor.Editor.make(text, l.grammar)
+    s.kept = s.code.rev
+    s.marks = marks
+}
+
+priv fn shown_run(mut s: sanguine.state.State, mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs } fails { sanguine.sql.Error } {
+    s.run = sanguine.store.run(mut db, id)?
+    s.run_cases = sanguine.store.run_cases(mut db, id)?
+}
+
+priv fn open(mut s: sanguine.state.State, mut db: sanguine.sql.Database, id: i64) needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    let .Some(p) = sanguine.store.problem(mut db, id)? else { return }
+    let cases = sanguine.store.cases(mut db, id)?
+    let note = sanguine.store.note(mut db, id)?
+    let run = sanguine.store.last_run(mut db, id)?
+    let run_cases = if run is .Some(r) { sanguine.store.run_cases(mut db, r.id)? } else { [] }
+    let submissions = sanguine.store.submissions(mut db, id)?
+    let helps = sanguine.store.helps(mut db, id)?
+    let last = sanguine.store.last_lang(mut db, id)?
+    let lang = if last != "" { last } else if s.lang != "" { s.lang.clone() } else { "python" }
+    code(mut s, mut db, id, lang)?
+    s.blocks = sanguine.doc.read(p.html)
+    s.problem = .Some(p)
+    s.cases = cases
+    s.show_case(0)
+    s.note = sanguine.editor.Editor.make(note, "")
+    s.note_kept = s.note.rev
+    s.run = run
+    s.run_cases = run_cases
+    s.result = 0
+    s.submissions = submissions
+    s.submission = .None
+    s.helps = helps
+    s.open_helps = []
+    s.diff = 0
+    s.low = 0
+    s.since = s.now
+    let status: i64 = 0
+    for e in s.entries { if e.id == id { status = e.status } }
+    s.clock_had = 0
+    s.clock_rang = false
+    s.clock_from = if s.has("autoclock") && status < 2 { s.now } else { 0 }
+}
+
+/// Another process changed the database: a run that goes on, an agent, or a sync. True when there is something new to draw.
+priv fn woke(mut s: sanguine.state.State, mut db: sanguine.sql.Database) -> bool needs { sanguine.native.Sys, std.sys.Fs, std.sys.Clock } fails { sanguine.sql.Error } {
+    if sanguine.store.rev(mut db)? == s.rev { return false }
+    let synced = s.sync.clone()
+    outside(mut s, mut db)?
+    let id = s.id()
+    if s.run is .Some(r) {
+        let was = r.state.clone()
+        if was != "done" {
+            shown_run(mut s, mut db, r.id)?
+            if s.run is .Some(now) { if now.state == "done" {
+                list(mut s, mut db)?
+                s.submissions = sanguine.store.submissions(mut db, id)?
+                // The clock stops when the problem is done.
+                if now.submit && now.verdict == "AC" && s.clock_from > 0 { s.clock_had = s.clock_seconds(); s.clock_from = 0 }
+            } }
+        }
+    }
+    if s.sync != synced && s.sync == "done" { list(mut s, mut db)?; s.sends.push(.Say("The problem set is up to date")) }
+    if id == 0 { return true }
+    let newest: i64 = if s.helps.len() > 0 { s.helps[0].id } else { 0 }
+    s.helps = sanguine.store.helps(mut db, id)?
+    s.marks = sanguine.store.pointers(mut db, id, s.lang)?
+    for k in 0..s.helps.len() {
+        if s.helps[k].id <= newest { break }
+        let h = s.helps[k].id
+        if s.helps[k].level == "fix" && s.has("fix_direct") { s.sends.push(.UseFix(h)); break }
+        if k == 0 { s.sends.push(.Say("${s.helps[k].agent} left ${match s.helps[k].level { "fix" => "a fix", "hint" => "a hint", _ => "a nudge" }}")) }
+    }
+    true
+}
+
+priv fn work(mut s: sanguine.state.State, mut db: sanguine.sql.Database, move todo: sanguine.state.Todo) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, sanguine.native.Sys } fails { sanguine.sql.Error } {
+    let id = s.id()
+    match move todo {
+        .Open { id: to } => open(mut s, mut db, to)?
+        .Draft => { sanguine.store.set_draft(mut db, id, s.lang, s.code.text())?; if !s.quit { s.refused = false } }
+        .Note => sanguine.store.set_note(mut db, id, s.note.text())?
+        .Cases => { for c in s.cases { if c.custom { sanguine.store.save_case(mut db, c)? } } }
+        .Run { submit } => {
+            let remote = submit && s.account != "" && s.has("remote")
+            let run = sanguine.store.new_run(mut db, id, s.lang, s.code.text(), submit, remote)?
+            shown_run(mut s, mut db, run)?
+            if !sanguine.native.again([if remote { "submit" } else { "judge" }, "$run"]) {
+                sanguine.store.end_run(mut db, run)?
+                shown_run(mut s, mut db, run)?
+                s.sends.push(.Say("The judge could not be started"))
+            }
+        }
+        .Lang { id: lang } => code(mut s, mut db, id, lang)?
+        .Put { lang, code: text } => {
+            if lang != s.lang { code(mut s, mut db, id, lang)? }
+            s.code.swap(text)
+            s.kept = s.code.rev
+            sanguine.store.set_draft(mut db, id, s.lang, s.code.text())?
+        }
+        .Set { key: name, value } => sanguine.store.set(mut db, name, value)?
+        .Star { id: which, on } => sanguine.store.star(mut db, which, on)?
+        .AddCase { input, output } => {
+            sanguine.store.add_case(mut db, id, input, output)?
+            s.cases = sanguine.store.cases(mut db, id)?
+            s.show_case(s.cases.len() - 1)
+        }
+        .DropCase { id: which } => {
+            sanguine.store.drop_case(mut db, which)?
+            s.cases = sanguine.store.cases(mut db, id)?
+            s.show_case(s.case)
+        }
+        .Submission { id: which } => s.submission = sanguine.store.run(mut db, which)?
+        .HelpState { id: which, state } => sanguine.store.set_help(mut db, which, state)?
+        .ClearMarks => sanguine.store.clear_pointers(mut db, id)?
+        .DropMark { id: which } => sanguine.store.drop_pointer(mut db, which)?
+        .Job { name } => { if name != "bell" || s.has("sound") { let _ = sanguine.native.again([name]) } }
+        .Link { url } => sanguine.native.open(url)
+        .Spent { id: which, seconds } => { let had = sanguine.store.spent(mut db, which)?; sanguine.store.set_spent(mut db, which, had + seconds)? }
+    }
+}
+
+pub fn run(share: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, sanguine.native.Sys, ui.WindowHost } fails { sanguine.sql.Error, std.sys.IoError } {
+    let db = sanguine.ready()?
+    let code = match try { loop_on(mut db, share)? } { .Ok(c) => c, .Err(e) => { sanguine.sql.Database.close(move db); fail e } }
+    sanguine.sql.Database.close(move db)
+    code
+}
+
+priv fn loop_on(mut db: sanguine.sql.Database, share: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, sanguine.native.Sys, ui.WindowHost } fails { sanguine.sql.Error } {
+    let s = sanguine.state.State { now: sanguine.store.now() }
+    s.exe = (try std.sys.Fs.read_link("/proc/self/exe")).ok() ?? "sanguine"
+    sanguine.store.end_runs(mut db)?
+    load(mut s, mut db)?
+    if s.entries.len() == 0 { s.sends.push(.Say("The bundled problems could not be read. Sync them in Settings.")) }
+    let last = number(sanguine.store.get(mut db, "open_problem", "")?, 0)
+    s.lang = sanguine.store.get(mut db, "open_lang", "python")?
+    open(mut s, mut db, if last != 0 { last } else if s.entries.len() > 0 { s.entries[0].id } else { 0 })?
+    let wake = sanguine.native.watch(sanguine.store.data_dir())
+    let picture = ""
+    {
+        let r = ui.app.Runner.open<ui.app.Main, sanguine.state.Msg>()
+        defer r.close()
+        for (face, file) in sanguine.paint.FONTS { r.font(face, "$share/fonts/$file") }
+        let paste = std.bytes.Bytes.zeroed(0)
+        while r.next(
+            mut s,
+            { s, mut sh =>
+                // The desktop names the app after its first title and never looks again.
+                sh.window_with(ui.app.MAIN, if !s.shown { "Sanguine" } else if s.problem is .Some(p) { "${p.title} - Sanguine" } else { "Sanguine" }, ui.app.WindowSpec {
+                    kind: .Standard { initial_size: ui.Size.new(1360.0, 860.0), min: .Some(ui.Size.new(640.0, 420.0)), close: .Ask }
+                    theme: if s.dark { .Dark } else { .Light }
+                    capacity: 1024
+                })
+                sh.on_change { info => .Resized(info.w, info.h, info.focused) }
+                sh.on_close(.Quit)
+                sh.on_quit(.Quit)
+                if wake >= 0 { sh.fd(wake, .Woke) }
+                if s.ticking() { sh.every("clock", std.time.millis(1000), .Tick) }
+            },
+            { _, s, mut v => draw(mut v, s) },
+            { mut s, move m, mut c => s.now = sanguine.store.now(); sanguine.state.update(mut s, move m, mut c) },
+        ) {
+            if r.open_error_count() > 0 { std.sys.Stdio.eprintln("sanguine: there is no screen to open a window on, or no Vulkan driver"); return 2 }
+            s.shown = true
+            if wake >= 0 { sanguine.native.drain(wake) }
+            if woke(mut s, mut db) catch { _ => true } { r.invalidate_all() }
+            while s.todo.len() > 0 {
+                let next = s.todo.remove(0) catch { _ => break }
+                work(mut s, mut db, move next) catch { _ => {
+                    // What was not written stays marked as unsaved, and nothing that would replace it goes on.
+                    s.kept = NEVER
+                    s.note_kept = NEVER
+                    s.cases_kept = false
+                    let again = s.quit && s.refused
+                    if s.quit { s.refused = true }
+                    if !again { s.todo = []; s.quit = false }
+                    s.sends.push(.Say(if s.refused { "Not saved. Is the disk full? Closing again closes without saving." } else { "Not saved. Is the disk full?" }))
+                } }
+                r.invalidate_all()
+            }
+            let src = ""
+            for b in s.blocks { if b is .Picture { src: of } { src = of.clone() } }
+            let want = if src == "" { "" } else { "$src${s.dark}" }
+            if want != picture {
+                picture = want.clone()
+                let old = s.image
+                let found = if src == "" { Option<sanguine.pictures.Picture>.None } else { sanguine.pictures.find("$share/pictures.zst", src, s.dark) }
+                let fresh = ui.ImageId.none()
+                let _ = r.with_window(ui.app.MAIN) { mut w =>
+                    if !old.is_none() { w.release_image(old) }
+                    if found is .Some(p) { fresh = w.upload_image(p.rgba.view_of(), p.w, p.h) }
+                }
+                s.image = fresh
+                if found is .Some(p) { s.image_size = p.shown }
+                r.invalidate_all()
+            }
+            let handle = r.window_handle(ui.app.MAIN)
+            if s.copied is .Some(text) { let _ = ui.WindowHost.clipboard_write(handle, text); s.copied = .None }
+            if s.paste is .Some(into) {
+                s.paste = .None
+                if paste.len() == 0 { paste = std.bytes.Bytes.zeroed(1_048_576) }
+                let n = ui.WindowHost.clipboard_read(handle, mut paste.slice_mut(0, paste.len()))
+                if n > paste.len() { s.sends.push(.Say("That is more than a megabyte, too large to paste")) }
+                else if n > 0 { s.sends.push(.Pasted(into, std.text.replace(std.text.from_utf8_lossy(paste.view_of()[0..n]), "\r\n", "\n"))) }
+            }
+            while s.sends.len() > 0 {
+                let m = s.sends.remove(0) catch { _ => break }
+                let _ = r.send(mut s, ui.app.MAIN, move m, { mut s, move m, mut c => sanguine.state.update(mut s, move m, mut c) })
+            }
+            if s.quit && s.todo.len() == 0 { break }
+        }
+    }
+    0
+}

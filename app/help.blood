@@ -1,0 +1,142 @@
+/// What agents left for this problem: nudges, hints and full fixes, with the diff of a fix.
+namespace sanguine.help
+
+pub enum Kind { Same, Gone, New }
+
+/// Which lines went and which came, by the longest run of lines both texts share.
+pub fn changes(a: Vec<str>, b: Vec<str>) -> Vec<(Kind, str)> {
+    let n = a.len()
+    let m = b.len()
+    let wide = m + 1
+    let best: Vec<u32> = Vec.with_capacity((n + 1) * wide)
+    for _ in 0..(n + 1) * wide { best.push(0) }
+    let i = n
+    while i > 0 {
+        i -= 1
+        let j = m
+        while j > 0 {
+            j -= 1
+            best[i * wide + j] = if a[i] == b[j] { best[(i + 1) * wide + j + 1] + 1 } else { std.num.max<u32>(best[(i + 1) * wide + j], best[i * wide + j + 1]) }
+        }
+    }
+    let out: Vec<(Kind, str)> = []
+    let x: u64 = 0
+    let y: u64 = 0
+    while x < n || y < m {
+        if x < n && y < m && a[x] == b[y] { out.push((.Same, a[x].clone())); x += 1; y += 1 }
+        else if x < n && (y >= m || best[(x + 1) * wide + y] >= best[x * wide + y + 1]) { out.push((.Gone, a[x].clone())); x += 1 }
+        else { out.push((.New, b[y].clone())); y += 1 }
+    }
+    out
+}
+
+priv fn look_of(t: sanguine.paint.Theme, level: str) -> (str, str, ui.Color) {
+    match level {
+        "nudge" => (sanguine.icon.EYE, "Nudge", t.teal)
+        "hint" => (sanguine.icon.LIGHTBULB, "Hint", t.amber)
+        _ => (sanguine.icon.WRENCH, "Full fix", t.blood)
+    }
+}
+
+pub fn page(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, w: f32) {
+    v.col("page", ui.Box { pad: ui.Insets { left: 24.0, top: 20.0, right: 24.0, bottom: 32.0 }, gap: 12.0 }) { mut v =>
+        if s.helps.len() == 0 && s.marks.len() == 0 {
+            sanguine.paint.text(mut v, "title", "No hints yet", 20.0, sanguine.paint.BOLD, t.ink)
+            sanguine.statement.prose(mut v, t, "how", "Ask your own agent for help. It reads this problem, your code and your last results, then leaves a nudge, a hint or a full fix here. It can also highlight lines in your code.", w, t.mid)
+            v.row("do", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                sanguine.paint.button(mut v, t, "connect", sanguine.icon.PLUG, "Connect an agent", .Strong, .Connect)
+                sanguine.paint.button(mut v, t, "ask", sanguine.icon.COPY, "Copy a question", .Soft, .CopyText("Look at my open problem in Sanguine and give me one nudge.", "Copied. Paste it to your agent."))
+            }
+            return
+        }
+        if s.marks.len() > 0 {
+            v.row("marks", ui.Box { align: .Center }) { mut v =>
+                sanguine.paint.text(mut v, "title", "In your code", 15.0, sanguine.paint.BOLD, t.ink)
+                sanguine.paint.gap(mut v)
+                sanguine.paint.button(mut v, t, "clear", "", "Clear", .Quiet, .ClearMarks)
+            }
+            let row = v.style(ui.Style { bg: .Some(t.veil(t.amber, 0.10)), hover_bg: .Some(t.veil(t.amber, 0.18)), radius: 8.0 })
+            for m in s.marks {
+                let line = s.mark_line(m) + 1
+                v.row("m${m.id}", ui.Box { pad: ui.Insets.xy(12.0, 8.0), gap: 10.0, style: row }) { mut v =>
+                    v.on_click(.JumpTo(line.to_i64()))
+                    v.row("where", ui.Box { w: sanguine.paint.pt(56.0), h: sanguine.paint.pt(27.0), align: .Center }) { mut v => sanguine.paint.text(mut v, "line", "Line $line", 12.5, sanguine.paint.MEDIUM, t.amber) }
+                    sanguine.statement.words(mut v, t, "message", sanguine.statement.marked(m.message), w - 90.0, t.ink)
+                }
+            }
+            v.spacer("after", .Fill, sanguine.paint.pt(4.0))
+        }
+        for h in s.helps { if h.state != "dismissed" { one(mut v, t, s, h, w) } }
+    }
+}
+
+priv fn one(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State, h: sanguine.store.Help, w: f32) {
+    let (sign, name, color) = look_of(t, h.level)
+    let open = h.level == "nudge"
+    for id in s.open_helps { if id == h.id { open = true } }
+    let look = v.style(ui.Style { bg: .Some(t.field), border: .Some(if h.state == "new" { color.with_alpha(0.55) } else { t.line }), border_w: 1.0, radius: 10.0, fade_enter: true, enter_dy: 10.0 })
+    v.col("h${h.id}", ui.Box { w: sanguine.paint.pt(w), pad: ui.Insets.all(14.0), gap: 10.0, style: look }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            sanguine.paint.pill(mut v, t, "level", sign, name, color)
+            if h.level != "nudge" && h.title != "" { sanguine.paint.text(mut v, "title", h.title, 13.5, sanguine.paint.MEDIUM, t.ink) }
+            sanguine.paint.gap(mut v)
+            sanguine.paint.text(mut v, "who", "${h.agent}, ${sanguine.paint.ago(s.now, h.at)}", 12.0, sanguine.paint.SANS, t.dim)
+            sanguine.paint.tap(mut v, t, "drop", sanguine.icon.X, "Remove", t.dim, false, .Dismiss(h.id))
+        }
+        if open {
+            sanguine.statement.prose(mut v, t, "body", h.body, w - 28.0, t.ink)
+            if h.line > 0 { v.row("jump", ui.Box {}) { mut v => sanguine.paint.button(mut v, t, "line", sanguine.icon.CROSSHAIR, "Go to line ${h.line}", .Soft, .JumpTo(h.line)) } }
+        }
+        if h.level == "hint" { v.row("more", ui.Box {}) { mut v => sanguine.paint.button(mut v, t, "show", if open { "" } else { sanguine.icon.EYE }, if open { "Hide" } else { "Show the hint" }, .Soft, .Reveal(h.id)) } }
+        if h.level == "fix" {
+            v.row("more", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                sanguine.paint.button(mut v, t, "show", if open { "" } else { sanguine.icon.EYE }, if open { "Hide" } else { "Show what was wrong" }, .Soft, .Reveal(h.id))
+                if h.state == "applied" { sanguine.paint.pill(mut v, t, "used", sanguine.icon.CHECK, "In your editor", t.green) }
+                else { sanguine.paint.button(mut v, t, "diff", sanguine.icon.CODE_XML, "Review the changes", .Strong, .Diff(h.id)) }
+            }
+        }
+    }
+}
+
+/// The dialog in which somebody decides about a fix.
+pub fn review(mut v: ui.View<sanguine.state.Msg>, t: sanguine.paint.Theme, s: view sanguine.state.State) {
+    for h in s.helps {
+        if h.id != s.diff { continue }
+        let w = std.num.min<f32>(s.win.w - 80.0, 860.0)
+        let tall = std.num.min<f32>(s.win.h - 80.0, 720.0)
+        sanguine.dialog.frame(mut v, t, "review", w, tall, .Diff(0)) { mut v =>
+            v.row("head", ui.Box { h: sanguine.paint.pt(56.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+                sanguine.paint.text(mut v, "title", "Changes from ${h.agent}", 17.0, sanguine.paint.BOLD, t.ink)
+                sanguine.paint.gap(mut v)
+                sanguine.paint.tap(mut v, t, "close", sanguine.icon.X, "Close", t.dim, false, .Diff(0))
+            }
+            sanguine.paint.across(mut v, "line", t)
+            let now = if h.lang == s.lang { s.code.lines.clone() } else { std.text.split(h.base, "\n") }
+            let fresh = sanguine.editor.Editor.make(h.code, "")
+            let all = changes(now, fresh.lines)
+            v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
+                v.col("body", ui.Box { pad: ui.Insets.all(20.0), gap: 14.0 }) { mut v =>
+                    sanguine.statement.prose(mut v, t, "why", h.body, w - 40.0, t.ink)
+                    let shape: f32 = 20.0
+                    let plate = v.style(ui.Style { bg: .Some(t.field), radius: 8.0, clip_children: true })
+                    v.col("diff", ui.Box { w: sanguine.paint.pt(w - 40.0), h: sanguine.paint.pt(all.len().to_f32() * shape + 12.0), style: plate }) { mut v =>
+                        for i in 0..all.len() {
+                            let y = 6.0 + i.to_f32() * shape
+                            let (kind, line) = all[i]
+                            let (sign, color): (str, ui.Color) = match kind { .Same => (" ", t.mid), .Gone => ("-", t.blood), .New => ("+", t.green) }
+                            if !(kind is .Same) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, w - 40.0, shape), fill: t.veil(color, 0.13) }) }
+                            let font = ui.Font.sized(13.0, sanguine.paint.MONO)
+                            let _ = v.paint_text(sign, ui.PaintText { at: ui.Rect.new(12.0, y + 2.0, 20.0, shape), color, font })
+                            let _ = v.paint_text(line, ui.PaintText { at: ui.Rect.new(30.0, y + 2.0, 4000.0, shape), color: if kind is .Same { t.mid } else { t.ink }, font })
+                        }
+                    }
+                }
+            }
+            sanguine.paint.across(mut v, "line2", t)
+            v.row("foot", ui.Box { h: sanguine.paint.pt(60.0), align: .Center, justify: .End, gap: 8.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+                sanguine.paint.button(mut v, t, "no", "", "Keep my code", .Soft, .Dismiss(h.id))
+                sanguine.paint.button(mut v, t, "yes", sanguine.icon.CHECK, "Use this code", .Strong, .UseFix(h.id))
+            }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Cuts the bundled fonts down to what Sanguine draws. Usage: bin/fonts FOLDER, where FOLDER has the
+# full Inter, JetBrains Mono and Lucide fonts and Lucide's codepoints.json. Needs python3-fonttools.
+set -eu
+from="$(cd "$1" && pwd)"
+cd "$(dirname "$0")/.."
+signs="U+20-7E,U+A0-17F,U+391-3C9,U+2010-2027,U+2030-203A,U+2070-209F,U+20AC,U+2190-2195,U+21B5,U+2200-222B,U+223C,U+2248,U+2260-2265,U+2295,U+22C5,U+22EF,U+2308-230B,U+2318,U+21E7,U+25CF,U+2713,U+2717"
+cut() { python3 -m fontTools.subset "$from/$1" --unicodes="$2" --layout-features="$3" --no-hinting --desubroutinize --name-IDs=1,2 --drop-tables+=DSIG,GDEF,STAT --output-file="assets/fonts/$1"; }
+for w in Regular Medium SemiBold Italic; do cut "Inter-$w.ttf" "$signs" kern,tnum & done
+# Without features, because ligatures would break the grid of the editor.
+for w in Regular Bold; do cut "JetBrainsMono-$w.ttf" "$signs" "" & done
+python3 - "$from/codepoints.json" > app/icon.blood <<'PY'
+import json, sys
+points = json.load(open(sys.argv[1]))
+names = "droplet list chevron-left chevron-right chevron-down shuffle play cloud-upload notebook-pen settings timer file-text lightbulb history square-check terminal code-xml rotate-ccw maximize minimize align-left star check circle-check circle-dot circle x plus search copy external-link refresh-cw plug wrench eye trash-2 log-in log-out keyboard info memory-stick clock user sun moon crosshair pause triangle-alert loader-circle book-open database palette arrow-right undo-2 percent cpu bell".split()
+print("/// The icons, as characters of the bundled Lucide font. `bin/fonts` writes this file together with the font.\nnamespace sanguine.icon\n")
+for n in names:
+    print('pub const %s: str = "\\u{%x}"' % (n.upper().replace("-", "_"), int(str(points[n]), 0)))
+PY
+cut lucide.ttf "$(grep -o 'u{[0-9a-f]*}' app/icon.blood | tr -d 'u{}' | sed 's/^/U+/' | paste -sd,)" ""
+wait

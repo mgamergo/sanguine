@@ -1,0 +1,6 @@
+vendor/
+build/
+.blood/
+*.db
+*.db-wal
+*.db-shm

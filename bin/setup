@@ -1,0 +1,42 @@
+#!/bin/sh
+# Fetches and builds what the build needs into ./vendor. Nothing is installed system-wide.
+set -eu
+cd "$(dirname "$0")/.."
+blood_version=0.0.28
+wgpu_version=v29.0.1.1
+
+[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || { echo "Sanguine builds on Linux x86_64 only for now."; exit 1; }
+for tool in clang ld.lld curl zstd git cargo; do
+    command -v "$tool" >/dev/null || { echo "Install $tool first, then run bin/setup again."; exit 1; }
+done
+
+if [ ! -x "$HOME/.blood/toolchains/v$blood_version/blood" ]; then
+    blood="$(command -v blood || echo "$HOME/.blood/bin/blood")"
+    [ -x "$blood" ] || { echo "Install Blood first: https://blood-lang.org"; exit 1; }
+    "$blood" toolchain install "$blood_version"
+fi
+
+# The released wgpu-native has every backend in it. With only Vulkan and WGSL, and linked
+# into the program, all of Sanguine is about half as large.
+if [ "$(cat vendor/wgpu/.version 2>/dev/null)" != "$wgpu_version" ]; then
+    echo "Building wgpu-native $wgpu_version, which takes a minute or two"
+    [ -d vendor/wgpu-native ] || git clone -q --depth 1 --branch "$wgpu_version" --recurse-submodules --shallow-submodules https://github.com/gfx-rs/wgpu-native vendor/wgpu-native
+    (
+        cd vendor/wgpu-native
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort \
+            cargo rustc --release --no-default-features --features wgsl,vulkan --lib --crate-type staticlib
+    )
+    mkdir -p vendor/wgpu/bin vendor/wgpu/lib vendor/wgpu/include/webgpu
+    cp vendor/wgpu-native/target/release/libwgpu_native.a vendor/wgpu/lib/
+    cp vendor/wgpu-native/ffi/wgpu.h vendor/wgpu-native/ffi/webgpu-headers/webgpu.h vendor/wgpu/include/webgpu/
+    echo "$wgpu_version" > vendor/wgpu/.version
+fi
+
+cat > vendor/wgpu/bin/clang <<'CLANG'
+#!/bin/sh
+# Written by bin/setup: clang with our wgpu-native beside it.
+wgpu="$(cd "$(dirname "$0")/.." && pwd)"
+exec /usr/bin/clang -DUI_LINUX_HAS_WGPU=1 -isystem "$wgpu/include" -L"$wgpu/lib" -Wl,--gc-sections -Wl,-s "$@"
+CLANG
+chmod +x vendor/wgpu/bin/clang
+echo "Ready. Build with bin/build, install with bin/install"
